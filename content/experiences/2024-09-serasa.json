@@ -2,7 +2,7 @@
   "en": {
     "company": "Serasa",
     "title": "Backend Developer",
-    "start": "2024-09",
+    "start": "2024-07",
     "end": "2025-03",
     "icon": "code",
     "stack": "Node.js, NestJS, GraphQL, Jest, AWS Lambda, SQS, SNS, Step Functions, API Gateway, Docker, Microservices, REST APIs",
@@ -23,7 +23,7 @@
   "pt": {
     "company": "Serasa",
     "title": "Desenvolvedor Backend",
-    "start": "2024-09",
+    "start": "2024-07",
     "end": "2025-03",
     "icon": "code",
     "stack": "Node.js, NestJS, GraphQL, Jest, AWS Lambda, SQS, SNS, Step Functions, API Gateway, Docker, Microservices, REST APIs",
@@ -44,7 +44,7 @@
   "es": {
     "company": "Serasa",
     "title": "Desarrollador Backend",
-    "start": "2024-09",
+    "start": "2024-07",
     "end": "2025-03",
     "icon": "code",
     "stack": "Node.js, NestJS, GraphQL, Jest, AWS Lambda, SQS, SNS, Step Functions, API Gateway, Docker, Microservices, REST APIs",
