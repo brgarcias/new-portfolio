@@ -48,6 +48,8 @@ type Pull = {
   state: 'open' | 'closed' | 'merged';
   // Its own checks, when they are not github.checks.
   checks?: Checks;
+  // Opened from a fork, by someone who cannot write to the repository.
+  fork?: boolean;
 };
 
 async function fakeGitHub(page: Page) {
@@ -76,6 +78,8 @@ async function fakeGitHub(page: Page) {
     // the same entries. It does not for an entry created after it was made,
     // and null is a folder GitHub fails to read.
     copy: true as boolean | null,
+    // More files of content/, by path under it, with their text.
+    extra: {} as Record<string, string>,
     // A request that fails, such as "POST pulls", and one that takes a while.
     fail: '',
     slow: '',
@@ -113,7 +117,11 @@ async function fakeGitHub(page: Page) {
     body: pull.body,
     state: pull.state === 'open' ? 'open' : 'closed',
     html_url: `https://github.com/brgarcias/new-portfolio/pull/${pull.number}`,
-    head: { ref: pull.branch, sha: pull.head, repo: { fork: false } },
+    head: {
+      ref: pull.branch,
+      sha: pull.head,
+      repo: { fork: Boolean(pull.fork) },
+    },
     base: { ref: 'main', sha: 'main1', repo: { fork: false } },
     labels: pull.labels.map((name, id) => ({ id: id + 1, name })),
     user: { login: 'brgarcias' },
@@ -135,6 +143,7 @@ async function fakeGitHub(page: Page) {
       url: `https://github.com/brgarcias/new-portfolio/pull/${pull.number}`,
       headRefName: pull.branch,
       headRefOid: pull.head,
+      isCrossRepository: Boolean(pull.fork),
       mergeStateStatus,
       commits: {
         nodes: [
@@ -187,6 +196,17 @@ async function fakeGitHub(page: Page) {
       },
     })),
   });
+
+  // The content, with the files a test added to it.
+  const withExtra = (content: ReturnType<typeof tree> | null) => {
+    for (const [file, text] of Object.entries(github.extra)) {
+      const [folder, name] = file.split('/');
+      content?.entries
+        .find((entry) => entry.name === folder)
+        ?.object.entries.push({ name, object: { text } });
+    }
+    return content;
+  };
 
   async function handle(route: Route) {
     const request = route.request();
@@ -269,7 +289,7 @@ async function fakeGitHub(page: Page) {
         return json({
           data: {
             repository: {
-              content: read('content'),
+              content: withExtra(read('content')),
               copy,
               ...Object.fromEntries(images),
             },
@@ -1131,4 +1151,60 @@ test('mostra as remoções no fluxo de trabalho, sem travar o Publicar dos outro
   await expect(
     page.getByRole('button', { name: 'Publicar alterações' }),
   ).toHaveCSS('opacity', '1');
+});
+
+test('mantém a imagem que outro texto cita num link', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  github.copy = false;
+  // Not the value of a field, as in the case study: a link inside a text.
+  github.extra = {
+    'site/nota.json': JSON.stringify({
+      en: {
+        text: 'See [the card](/images/projects/saldofone-dashboard-preview-card.webp).',
+      },
+    }),
+  };
+  await openEntry(page, 'projects', '04-saldofone');
+  await chooseRemoval(page);
+  await expect.poll(() => writes(github)).toEqual(opensPullRequest);
+  expect((github.writes[1].body as CommitInput).fileChanges.deletions).toEqual([
+    { path: 'content/projects/04-saldofone.json' },
+  ]);
+});
+
+test('ignora um PR de fork com nome de remoção', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  github.checks = 'green';
+  github.copy = false;
+  // Anyone can open a pull request from a fork, with any branch name and any
+  // change in it. The card must not offer to publish it.
+  github.pulls.push({
+    number: 32,
+    title: 'chore(conteúdo): remove "99-exemplo-desativado" de Projeto',
+    body: '',
+    branch: 'cms-remove/projects/99-exemplo-desativado',
+    head: 'fork1',
+    labels: [],
+    files: [],
+    state: 'open',
+    fork: true,
+  });
+  await page.goto('/admin#/workflow');
+  const card = statusCard(page);
+  await expect(card.locator('.pr-status__toggle')).toHaveText(
+    'PRs abertos · 1',
+  );
+  await expect(card.locator('.pr-status__pr')).toHaveCount(1);
+  await expect(
+    card.getByRole('button', { name: 'Publicar remoção' }),
+  ).toHaveCount(0);
+
+  // Nor does it count as the entry's removal: asking for one opens the
+  // panel's own pull request.
+  await openEntry(page, 'projects', '99-exemplo-desativado');
+  await chooseRemoval(page);
+  await expect(card.locator('.pr-status__toggle')).toHaveText(
+    'Remoção · PR #33 · tudo verde',
+  );
+  expect(writes(github)).toEqual(opensPullRequest);
 });

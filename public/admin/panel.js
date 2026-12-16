@@ -327,8 +327,9 @@
   }
 
   // The images of an entry that leave with it: the ones on main that no other
-  // file of the content, or of the tests' copy of it, names. When one of the
-  // two folders cannot be read, no image leaves.
+  // file of the content, or of the tests' copy of it, names in any way, as
+  // the value of a field or as a link in a text. When one of the two folders
+  // cannot be read, no image leaves.
   async function exclusiveImages(api, entry, data) {
     const named = new Set();
     JSON.stringify(data, (key, value) => {
@@ -384,7 +385,7 @@
       .filter(
         (image, index) =>
           repository[aliases[index]] &&
-          !others.some((text) => text.includes(JSON.stringify(image))),
+          !others.some((text) => text.includes(image)),
       )
       .map((image) => `public${image}`);
   }
@@ -526,6 +527,7 @@
           url
           headRefName
           headRefOid
+          isCrossRepository
           mergeStateStatus
           commits(last: 1) {
             nodes {
@@ -631,11 +633,14 @@
       base: api.branch,
       head: branch,
     });
+    // A pull request from a fork can have any branch name, and anything in
+    // it: only the ones of this repository's own branches are the panel's.
     return data.repository.pullRequests.nodes
       .filter(
-        ({ headRefName }) =>
-          headRefName.startsWith('cms/') ||
-          headRefName.startsWith(removalPrefix),
+        ({ headRefName, isCrossRepository }) =>
+          !isCrossRepository &&
+          (headRefName.startsWith('cms/') ||
+            headRefName.startsWith(removalPrefix)),
       )
       .map(describe);
   }
