@@ -11,10 +11,14 @@
 // or of every open one on the workflow page. "Publicar" only merges a pull
 // request whose checks all passed, and its buttons look disabled until then.
 //
-// Entries: Decap's "Despublicar" would delete the entry from main with a
-// commit of its own. The panel takes it over before Decap sees it and opens
-// the entry's pull request with the entry marked as hidden: it stays in
-// content/ and in the panel, and the site leaves it out.
+// Entries: Decap's "Despublicar" and "Excluir entrada publicada" would each
+// delete the entry from main with a commit of their own. The panel takes both
+// over before Decap sees them. The first opens the entry's pull request with
+// the entry marked as hidden: it stays in content/ and in the panel, and the
+// site leaves it out. The second opens a pull request that deletes the
+// entry's file and the images only it uses, on a branch of its own
+// (cms-remove/...) and without Decap's label: Decap takes every open cms/
+// pull request for an entry of the workflow.
 (() => {
   // Decap starts by itself as soon as it loads, unless this flag is set.
   window.CMS_MANUAL_INIT = true;
@@ -210,6 +214,19 @@
   const alreadyHidden =
     'Este item já está desativado. Para voltar ao site, desligue ' +
     '“Desativado”, salve e publique.';
+  const removalQuestion =
+    'Remover este item de vez? O painel abre um PR que apaga o arquivo do ' +
+    'item e as imagens que só ele usa. Depois de publicado, só o histórico ' +
+    'do Git guarda uma cópia.';
+
+  // The branches of the pull requests that remove an entry.
+  const removalPrefix = 'cms-remove/';
+  const removalBranch = (entry) =>
+    `${removalPrefix}${entry.collection}/${entry.slug}`;
+
+  // Where the content lives, and the copy of it the tests build with, which
+  // names the same images: without one of them, that build would break.
+  const contentRoots = ['content', 'tests/fixtures/content'];
 
   // Decap's names for the controls of the editor's toolbar, in the panel's
   // language. The fallbacks come from Decap 3.17.1; check them, and the
@@ -219,6 +236,7 @@
       window.CMS.getLocale(config.locale)?.editor?.editorToolbar ?? {};
     return {
       unpublish: phrases.unpublish ?? 'Despublicar',
+      remove: phrases.deletePublishedEntry ?? 'Excluir entrada publicada',
       save: phrases.save ?? 'Salvar',
     };
   }
@@ -302,8 +320,129 @@
     return true;
   }
 
+  // The images of an entry that leave with it: the ones on main that no other
+  // file of the content, or of the tests' copy of it, names. When one of the
+  // two folders cannot be read, no image leaves.
+  async function exclusiveImages(api, entry, data) {
+    const named = new Set();
+    JSON.stringify(data, (key, value) => {
+      if (typeof value === 'string' && value.startsWith('/images/')) {
+        named.add(value);
+      }
+      return value;
+    });
+    const images = [...named].sort();
+    if (!images.length) return [];
+
+    const [content, copy] = contentRoots;
+    const variables = {
+      owner: api.originRepoOwner,
+      name: api.originRepoName,
+      content: `${api.branch}:${content}`,
+      copy: `${api.branch}:${copy}`,
+    };
+    images.forEach((image, index) => {
+      variables[`image${index}`] = `${api.branch}:public${image}`;
+    });
+    const aliases = images.map((image, index) => `image${index}`);
+    const { repository } = await graphql(
+      api,
+      `query ($owner: String!, $name: String!, $content: String!, $copy: String!, ${aliases.map((alias) => `$${alias}: String!`).join(', ')}) {
+        repository(owner: $owner, name: $name) {
+          content: object(expression: $content) { ...files }
+          copy: object(expression: $copy) { ...files }
+          ${aliases.map((alias) => `${alias}: object(expression: $${alias}) { oid }`).join(' ')}
+        }
+      }
+      fragment files on Tree {
+        entries { name object { ... on Tree { entries { name object { ... on Blob { text } } } } } }
+      }`,
+      variables,
+    );
+    if (!repository.content?.entries || !repository.copy?.entries) return [];
+
+    const others = [];
+    for (const [root, tree] of [
+      [content, repository.content],
+      [copy, repository.copy],
+    ]) {
+      for (const folder of tree.entries) {
+        for (const file of folder.object?.entries ?? []) {
+          if (`${root}/${folder.name}/${file.name}` !== entry.path) {
+            others.push(file.object?.text ?? '');
+          }
+        }
+      }
+    }
+    return images
+      .filter(
+        (image, index) =>
+          repository[aliases[index]] &&
+          !others.some((text) => text.includes(JSON.stringify(image))),
+      )
+      .map((image) => `public${image}`);
+  }
+
+  // The message config.yml gives to a deletion, as Decap would fill it.
+  function removalTitle(entry) {
+    const template =
+      config.backend.commit_messages?.delete ??
+      'Delete {{collection}} “{{slug}}”';
+    const values = {
+      slug: entry.slug,
+      collection: entry.label,
+      path: entry.path,
+    };
+    return template.replace(
+      /{{\s*(\w+)\s*}}/g,
+      (field, name) => values[name] ?? field,
+    );
+  }
+
+  // Opens the pull request that deletes the entry's file and its images. The
+  // entry stays as it is until that pull request is published.
+  async function requestRemoval(api, entry) {
+    const branch = removalBranch(entry);
+    const [open] = await readPullRequests(api, branch);
+    if (open) {
+      showNotice(
+        `Já existe uma remoção aberta para este item: PR #${open.number}.`,
+        'info',
+      );
+      return false;
+    }
+    if (!ask(removalQuestion)) return false;
+    showNotice('Abrindo o PR de remoção…', 'busy');
+    const data = await readEntry(api, entry);
+    const paths = [entry.path, ...(await exclusiveImages(api, entry, data))];
+    const title = removalTitle(entry);
+    const main = await api.getDefaultBranch();
+    await api.createBranch(branch, main.commit.sha);
+    try {
+      await commit(api, branch, main.commit.sha, title, {
+        additions: [],
+        deletions: paths.map((path) => ({ path })),
+      });
+      await api.request(`${api.originRepoURL}/pulls`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title,
+          body: `Remoção pedida no painel de conteúdo.\n\nApaga:\n${paths.map((path) => `- \`${path}\``).join('\n')}`,
+          head: await api.getHeadReference(branch),
+          base: api.branch,
+        }),
+      });
+    } catch (error) {
+      await api.deleteBranch(branch).catch(() => {});
+      throw error;
+    }
+    refresh();
+    return false;
+  }
+
   const actions = {
     unpublish: { run: unpublishEntry, failure: 'Não consegui despublicar' },
+    remove: { run: requestRemoval, failure: 'Não consegui abrir a remoção' },
   };
 
   // One action at a time: a second click while the first works is ignored.
@@ -329,13 +468,20 @@
   function askedAction(event) {
     if (!github || !config) return null;
     const item = event.target.closest?.('[role="menuitem"]');
-    if (!item) return null;
-    if (item.textContent.trim() !== toolbarLabels().unpublish) return null;
-    // Arrows, Escape and Tab still move around the menu.
-    if (event.type === 'keydown' && !['Enter', ' '].includes(event.key)) {
-      return null;
+    if (item) {
+      if (item.textContent.trim() !== toolbarLabels().unpublish) return null;
+      // Arrows, Escape and Tab still move around the menu.
+      if (event.type === 'keydown' && !['Enter', ' '].includes(event.key)) {
+        return null;
+      }
+      return { name: 'unpublish', menu: item };
     }
-    return { name: 'unpublish', menu: item };
+    // A key on a button becomes a click of its own.
+    const button = event.type === 'click' && event.target.closest?.('button');
+    if (button && button.textContent.trim() === toolbarLabels().remove) {
+      return { name: 'remove' };
+    }
+    return null;
   }
 
   // Decap never sees these clicks and keys: its own actions would commit to
@@ -458,6 +604,10 @@
         (check) => check.name === 'Deploy Preview' && check.state === 'success',
       )?.url,
       state,
+      // What publishing it does: it changes an entry, or removes one.
+      kind: pullRequest.headRefName.startsWith(removalPrefix)
+        ? 'removal'
+        : 'edit',
     };
   }
 
@@ -469,7 +619,11 @@
       head: branch,
     });
     return data.repository.pullRequests.nodes
-      .filter((pullRequest) => pullRequest.headRefName.startsWith('cms/'))
+      .filter(
+        ({ headRefName }) =>
+          headRefName.startsWith('cms/') ||
+          headRefName.startsWith(removalPrefix),
+      )
       .map(describe);
   }
 
@@ -615,7 +769,7 @@
 
   function lockPublishing(pullRequests) {
     locked = pullRequests
-      .filter((pullRequest) => pullRequest.state !== 'green')
+      .filter(({ kind, state }) => kind === 'edit' && state !== 'green')
       .map((pullRequest) => {
         if (view.branch) return editorPublishButton;
         const { collection, slug } = github.parseContentKey(

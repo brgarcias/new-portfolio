@@ -4,7 +4,7 @@ import {
   type Page,
   type Route,
 } from '@playwright/test';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
 // The content panel (/admin) works on GitHub, so these tests answer for it:
@@ -72,6 +72,10 @@ async function fakeGitHub(page: Page) {
     pulls: [] as Pull[],
     // The files of the media library.
     media: [] as string[],
+    // Whether the tests' copy of the content, in tests/fixtures/content, has
+    // the same entries. It does not for an entry created after it was made,
+    // and null is a folder GitHub fails to read.
+    copy: true as boolean | null,
     // A request that fails, such as "POST pulls", and one that takes a while.
     fail: '',
     slow: '',
@@ -170,6 +174,20 @@ async function fakeGitHub(page: Page) {
     };
   };
 
+  // A folder of content as the panel's query reads it: its folders, and the
+  // text of each file in them.
+  const tree = (dir: string) => ({
+    entries: readdirSync(dir).map((folder) => ({
+      name: folder,
+      object: {
+        entries: readdirSync(path.join(dir, folder)).map((name) => ({
+          name,
+          object: { text: readFileSync(path.join(dir, folder, name), 'utf8') },
+        })),
+      },
+    })),
+  });
+
   async function handle(route: Route) {
     const request = route.request();
     const url = new URL(request.url());
@@ -223,6 +241,40 @@ async function fakeGitHub(page: Page) {
           }
         }
         return json({ data: { createCommitOnBranch: { commit: { oid } } } });
+      }
+      // What the content names, and which of an entry's images exist. The
+      // images are the ones in public/, as on main.
+      if (query.includes('fragment files')) {
+        const asked = variables as Record<string, string>;
+        const folders = {
+          content: 'main:content',
+          copy: 'main:tests/fixtures/content',
+        };
+        const read = (folder: keyof typeof folders) =>
+          asked[folder] === folders[folder] ? tree(contentDir) : null;
+        // The copy may lack the entry, or be a folder GitHub fails to read.
+        let copy = read('copy');
+        if (github.copy === false) copy = { entries: [] };
+        if (github.copy === null) copy = null;
+        const images = Object.entries(asked)
+          .filter(([alias]) => alias.startsWith('image'))
+          .map(([alias, expression]) => [
+            alias,
+            existsSync(
+              path.join(process.cwd(), expression.replace(/^main:/, '')),
+            )
+              ? { oid: `oid-${alias}` }
+              : null,
+          ]);
+        return json({
+          data: {
+            repository: {
+              content: read('content'),
+              copy,
+              ...Object.fromEntries(images),
+            },
+          },
+        });
       }
       return json({
         data: {
@@ -409,11 +461,17 @@ async function chooseUnpublish(page: Page) {
   await page.getByRole('menuitem', { name: 'Despublicar' }).click();
 }
 
+async function chooseRemoval(page: Page) {
+  await page.getByRole('button', { name: 'Excluir entrada publicada' }).click();
+}
+
 const trocafone = 'content/experiences/2021-03-trocafone.json';
 const unpublishQuestion =
   'Despublicar este item? O painel abre um PR que o marca como desativado. Depois de publicado, ele sai do site e continua salvo aqui no painel.';
 const unsavedWarning =
   ' As alterações que você não salvou neste formulário serão perdidas.';
+const removalQuestion =
+  'Remover este item de vez? O painel abre um PR que apaga o arquivo do item e as imagens que só ele usa. Depois de publicado, só o histórico do Git guarda uma cópia.';
 // What opening a pull request for an entry writes: nothing on main.
 const opensPullRequest = [
   `POST ${repo}/git/refs`,
@@ -804,4 +862,103 @@ test('desfaz a branch quando o GitHub falha ao abrir o PR', async ({
   await expect(statusCard(page).locator('.pr-status__toggle')).toHaveText(
     'PR #32 · checks rodando',
   );
+});
+
+test('abre um PR de remoção com o item e as imagens que só ele usa', async ({
+  page,
+}) => {
+  const github = await fakeGitHub(page);
+  github.copy = false;
+  await openEntry(page, 'projects', '04-saldofone');
+  await chooseRemoval(page);
+  await expect.poll(() => writes(github)).toEqual(opensPullRequest);
+  expect(dialogs.seen).toEqual([removalQuestion]);
+
+  const [ref, commit, pull] = github.writes.map((write) => write.body);
+  const headline = 'chore(conteúdo): remove "04-saldofone" de Projeto';
+  expect(ref).toEqual({
+    ref: 'refs/heads/cms-remove/projects/04-saldofone',
+    sha: 'main1',
+  });
+  expect(commit).toMatchObject({
+    branch: { branchName: 'cms-remove/projects/04-saldofone' },
+    expectedHeadOid: 'main1',
+    message: { headline },
+  });
+  // The file and the preview, which only this project uses. The other image
+  // is also the one of the case study about the same system, and stays.
+  const removed = [
+    'content/projects/04-saldofone.json',
+    'public/images/projects/saldofone-dashboard-preview-card.webp',
+  ];
+  expect((commit as CommitInput).fileChanges).toEqual({
+    additions: [],
+    deletions: removed.map((file) => ({ path: file })),
+  });
+  expect(pull).toMatchObject({
+    title: headline,
+    base: 'main',
+    body: `Remoção pedida no painel de conteúdo.\n\nApaga:\n${removed.map((file) => `- \`${file}\``).join('\n')}`,
+  });
+  // Without Decap's label, and off its cms/ branches, which it takes for
+  // entries of the workflow.
+  expect(github.pulls).toMatchObject([
+    { branch: 'cms-remove/projects/04-saldofone', labels: [] },
+  ]);
+});
+
+test('mantém as imagens que a cópia dos testes usa', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  await openEntry(page, 'projects', '04-saldofone');
+  await chooseRemoval(page);
+  await expect.poll(() => writes(github)).toEqual(opensPullRequest);
+  // tests/fixtures/content names both images: without them, the build of
+  // the tests would break.
+  expect((github.writes[1].body as CommitInput).fileChanges.deletions).toEqual([
+    { path: 'content/projects/04-saldofone.json' },
+  ]);
+
+  // A folder the panel cannot read may name them too: no image leaves.
+  github.copy = null;
+  await openEntry(page, 'projects', '05-malka-rh');
+  await chooseRemoval(page);
+  await expect
+    .poll(() => writes(github))
+    .toEqual([...opensPullRequest, ...opensPullRequest]);
+  expect((github.writes[4].body as CommitInput).fileChanges.deletions).toEqual([
+    { path: 'content/projects/05-malka-rh.json' },
+  ]);
+});
+
+test('não abre duas remoções do mesmo item', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  github.copy = false;
+  await openEntry(page, 'projects', '99-exemplo-desativado');
+  await chooseRemoval(page);
+  await expect.poll(() => writes(github)).toEqual(opensPullRequest);
+  // Its images are not on main, so only the file goes.
+  expect((github.writes[1].body as CommitInput).fileChanges.deletions).toEqual([
+    { path: 'content/projects/99-exemplo-desativado.json' },
+  ]);
+
+  await chooseRemoval(page);
+  await expect(statusCard(page)).toContainText(
+    'Já existe uma remoção aberta para este item: PR #32.',
+  );
+  expect(dialogs.seen).toEqual([removalQuestion]);
+  expect(writes(github)).toEqual(opensPullRequest);
+});
+
+test('desfaz a branch quando o GitHub falha ao abrir a remoção', async ({
+  page,
+}) => {
+  const github = await fakeGitHub(page);
+  github.fail = 'POST pulls';
+  await openEntry(page, 'projects', '04-saldofone');
+  await chooseRemoval(page);
+  await expect(statusCard(page)).toContainText('Não consegui abrir a remoção:');
+  expect(writes(github)).toEqual([
+    ...opensPullRequest,
+    `DELETE ${repo}/git/refs/heads/cms-remove/projects/04-saldofone`,
+  ]);
 });
