@@ -439,3 +439,41 @@ test('não grava direto na main', async ({ page }) => {
   ).toBeVisible();
   expect(writes(github)).toEqual([`PUT ${repo}/pulls/31/merge`]);
 });
+
+test('marca os itens desativados na lista e filtra por eles', async ({
+  page,
+}) => {
+  await fakeGitHub(page);
+  await page.goto('/admin#/collections/experiences');
+  const titles = page.locator('a[href*="/entries/"] h2');
+  const hidden = '(desativado) Exemplo desativado — Item de teste (2016-01)';
+  await expect(titles.filter({ hasText: 'Exemplo desativado' })).toHaveText(
+    hidden,
+  );
+  await expect(titles.filter({ hasText: 'Trocafone' })).toHaveText(
+    'Trocafone — Tech Lead (2021-03)',
+  );
+  await expect(titles).toHaveCount(9);
+
+  await page.getByRole('button', { name: 'Filtrar por' }).click();
+  await page.getByRole('menuitem', { name: 'Desativados' }).click();
+  await expect(titles).toHaveText([hidden]);
+
+  // The entry's own switch is what turns it back on.
+  await titles.first().click();
+  await expect(
+    page.getByRole('switch', { name: 'Desativado' }).first(),
+  ).toHaveAttribute('aria-checked', 'true');
+
+  // Every list has the mark and the filter.
+  await page.goto('/admin#/collections/projects');
+  await expect(titles.filter({ hasText: 'Exemplo desativado' })).toHaveText(
+    '(desativado) 99. Exemplo desativado',
+  );
+  for (const list of ['education', 'courses', 'cases', 'initiatives']) {
+    await page.goto(`/admin#/collections/${list}`);
+    await expect(
+      page.getByRole('button', { name: 'Filtrar por' }),
+    ).toBeVisible();
+  }
+});
