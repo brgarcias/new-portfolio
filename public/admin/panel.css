@@ -239,3 +239,22 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* What the panel says about an action of its own: working, nothing to do, or
+   why it failed. */
+.pr-status__notice {
+  margin: 12px 0 0;
+  padding-left: 10px;
+  border-left: 3px solid #e8a400;
+  color: #754e00;
+}
+
+.pr-status__notice[data-tone='info'] {
+  border-left-color: var(--pr-status-link);
+  color: var(--pr-status-ink);
+}
+
+.pr-status__notice[data-tone='error'] {
+  border-left-color: #ff003b;
+  color: #d60032;
+}

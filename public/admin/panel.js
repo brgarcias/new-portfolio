@@ -10,6 +10,11 @@
 // Status: a card in the corner shows the checks of the entry's pull request,
 // or of every open one on the workflow page. "Publicar" only merges a pull
 // request whose checks all passed, and its buttons look disabled until then.
+//
+// Entries: Decap's "Despublicar" would delete the entry from main with a
+// commit of its own. The panel takes it over before Decap sees it and opens
+// the entry's pull request with the entry marked as hidden: it stays in
+// content/ and in the panel, and the site leaves it out.
 (() => {
   // Decap starts by itself as soon as it loads, unless this flag is set.
   window.CMS_MANUAL_INIT = true;
@@ -26,6 +31,8 @@
 
   // The GitHub API of the logged-in session.
   let github = null;
+  // config.yml, as Decap read it.
+  let config = null;
 
   async function graphql(api, query, variables) {
     const { data, errors } = await api.request('/graphql', {
@@ -54,8 +61,8 @@
 
   const directWrite =
     'a main só aceita mudanças por PR, e o painel não grava nela direto. ' +
-    'Envie imagens pelo campo do próprio item. Para remover um item ' +
-    'publicado ou uma imagem, use o GitHub.';
+    'Envie imagens pelo campo do próprio item. Para apagar uma imagem ' +
+    'solta, use o GitHub.';
 
   const trimSlashes = (path) => path.replace(/^\/+/, '');
 
@@ -105,15 +112,22 @@
     if (!options.unpublished) {
       const main = await api.getDefaultBranch();
       await api.createBranch(branch, main.commit.sha);
-      await commit(api, branch, main.commit.sha, message, {
-        additions,
-        deletions,
-      });
-      const pullRequest = await api.createPR(message, branch);
-      await api.setPullRequestStatus(
-        pullRequest,
-        options.status || api.initialWorkflowStatus,
-      );
+      try {
+        await commit(api, branch, main.commit.sha, message, {
+          additions,
+          deletions,
+        });
+        const pullRequest = await api.createPR(message, branch);
+        await api.setPullRequestStatus(
+          pullRequest,
+          options.status || api.initialWorkflowStatus,
+        );
+      } catch (error) {
+        // Left behind without its pull request, the branch would refuse the
+        // next save of this entry.
+        await api.deleteBranch(branch).catch(() => {});
+        throw error;
+      }
       return;
     }
 
@@ -166,6 +180,7 @@
     const backend = CMS.getBackend('github');
     const create = backend.init;
     backend.init = (...args) => {
+      [config] = args;
       const implementation = create(...args);
       const { authenticate, logout } = implementation;
       implementation.authenticate = async (credentials) => {
@@ -182,6 +197,163 @@
       };
       return implementation;
     };
+  }
+
+  // Entries of the lists
+
+  const unpublishQuestion =
+    'Despublicar este item? O painel abre um PR que o marca como ' +
+    'desativado. Depois de publicado, ele sai do site e continua salvo aqui ' +
+    'no painel.';
+  const unsavedWarning =
+    ' As alterações que você não salvou neste formulário serão perdidas.';
+  const alreadyHidden =
+    'Este item já está desativado. Para voltar ao site, desligue ' +
+    '“Desativado”, salve e publique.';
+
+  // Decap's names for the controls of the editor's toolbar, in the panel's
+  // language. The fallbacks come from Decap 3.17.1; check them, and the
+  // role="menuitem" of the menu's items, when updating it.
+  function toolbarLabels() {
+    const phrases =
+      window.CMS.getLocale(config.locale)?.editor?.editorToolbar ?? {};
+    return {
+      unpublish: phrases.unpublish ?? 'Despublicar',
+      save: phrases.save ?? 'Salvar',
+    };
+  }
+
+  function currentRoute() {
+    const route = location.hash.slice(1).split('?')[0];
+    try {
+      return decodeURIComponent(route);
+    } catch {
+      return route;
+    }
+  }
+
+  // The entry on the screen, when it belongs to a list: a collection with a
+  // folder and a file per entry.
+  function currentEntry() {
+    const match = /^\/collections\/([^/]+)\/entries\/(.+)$/.exec(
+      currentRoute(),
+    );
+    const list =
+      match &&
+      config.collections.find(
+        ({ name, folder }) => name === match[1] && folder,
+      );
+    if (!list) return null;
+    const slug = match[2];
+    return {
+      collection: list.name,
+      slug,
+      path: `${trimSlashes(list.folder)}/${slug}.${list.extension ?? 'json'}`,
+      label: list.label_singular ?? list.label,
+    };
+  }
+
+  // The entry's file on main: a block of fields per language.
+  async function readEntry(api, entry) {
+    const text = await api.readFile(entry.path, null, { branch: api.branch });
+    return JSON.parse(text);
+  }
+
+  // A JSON file as Decap writes it.
+  const serialize = (data) => `${JSON.stringify(data, null, 2)}\n`;
+
+  // Asks before an action. What the form holds and was not saved does not go
+  // along, and "Salvar" is only enabled when there is something like that.
+  function ask(question) {
+    const { save } = toolbarLabels();
+    const unsaved = [...document.querySelectorAll('button')].some(
+      (button) => button.textContent.trim() === save && !button.disabled,
+    );
+    return window.confirm(unsaved ? question + unsavedWarning : question);
+  }
+
+  // Marks the entry as hidden in its pull request, the one a save in the
+  // editor opens, ready to publish. The answer says the page is loading again.
+  async function unpublishEntry(api, entry) {
+    const data = await readEntry(api, entry);
+    const { locales, default_locale: main = locales[0] } = config.i18n;
+    if (data[main]?.hidden) {
+      showNotice(alreadyHidden, 'info');
+      return false;
+    }
+    if (!ask(unpublishQuestion)) return false;
+    showNotice('Abrindo o PR que desativa o item…', 'busy');
+    // The same in every language, as the field is in config.yml.
+    for (const language of locales) {
+      if (data[language]) data[language] = { ...data[language], hidden: true };
+    }
+    await persistEntry(
+      api,
+      [{ path: entry.path, slug: entry.slug, raw: serialize(data) }],
+      [],
+      {
+        collectionName: entry.collection,
+        commitMessage: `chore(conteúdo): desativa "${entry.slug}" em ${entry.label}`,
+        status: 'pending_publish',
+      },
+    );
+    // Decap reads the entry again, now with its pull request.
+    location.reload();
+    return true;
+  }
+
+  const actions = {
+    unpublish: { run: unpublishEntry, failure: 'Não consegui despublicar' },
+  };
+
+  // One action at a time: a second click while the first works is ignored.
+  let working = false;
+
+  async function act(name) {
+    const entry = currentEntry();
+    if (working || !entry) return;
+    working = true;
+    clearNotice();
+    let leaving = false;
+    try {
+      leaving = await actions[name].run(github, entry);
+    } catch (error) {
+      showNotice(`${actions[name].failure}: ${error.message}`, 'error');
+    }
+    if (leaving) return;
+    working = false;
+    if (flash?.tone === 'busy') clearNotice();
+  }
+
+  // The action a click or a key asks for, on one of Decap's controls.
+  function askedAction(event) {
+    if (!github || !config) return null;
+    const item = event.target.closest?.('[role="menuitem"]');
+    if (!item) return null;
+    if (item.textContent.trim() !== toolbarLabels().unpublish) return null;
+    // Arrows, Escape and Tab still move around the menu.
+    if (event.type === 'keydown' && !['Enter', ' '].includes(event.key)) {
+      return null;
+    }
+    return { name: 'unpublish', menu: item };
+  }
+
+  // Decap never sees these clicks and keys: its own actions would commit to
+  // main.
+  function takeOver(event) {
+    const asked = askedAction(event);
+    if (!asked || !currentEntry()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    // The menu closes, as it does after a choice.
+    asked.menu?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        keyCode: 27,
+        bubbles: true,
+      }),
+    );
+    act(asked.name);
   }
 
   // Status
@@ -358,6 +530,8 @@
     failure: 'falhou',
   };
   const severity = ['green', 'pending', 'behind', 'failure', 'conflict'];
+  // The dot of a card that only has a notice.
+  const noticeStates = { busy: 'pending', info: 'behind', error: 'failure' };
 
   function summary(pullRequest) {
     const { checks, state } = pullRequest;
@@ -418,12 +592,12 @@
   let shown = '';
   let view = null;
   let last = null;
+  // What the panel says about an action of its own: that it is working, that
+  // there is nothing to do, or why it failed.
+  let flash = null;
 
   function currentView() {
-    let route = location.hash.slice(1).split('?')[0];
-    try {
-      route = decodeURIComponent(route);
-    } catch {}
+    const route = currentRoute();
     const entry = /^\/collections\/([^/]+)\/entries\/(.+)$/.exec(route);
     if (entry) {
       return { branch: `cms/${github.generateContentKey(entry[1], entry[2])}` };
@@ -459,12 +633,10 @@
       : '';
   }
 
-  function stopLockedPublish(event) {
-    if (!locked || !event.target.closest?.(locked)) return;
-    event.preventDefault();
-    event.stopPropagation();
+  // Opens the card and takes the eye, and the keyboard, to it.
+  function bringForward() {
     collapsed = false;
-    render(last.pullRequests, last.failure);
+    render(last?.pullRequests ?? [], last?.failure);
     card.querySelector('.pr-status__toggle').focus();
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
       card.animate(
@@ -475,6 +647,26 @@
         { duration: 700, easing: 'ease-out' },
       );
     }
+  }
+
+  function stopLockedPublish(event) {
+    if (!locked || !event.target.closest?.(locked)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    bringForward();
+  }
+
+  // The card shows a notice even with no pull request to show.
+  function showNotice(text, tone) {
+    flash = { text, tone };
+    if (tone === 'busy') render(last?.pullRequests ?? [], last?.failure);
+    else bringForward();
+  }
+
+  function clearNotice() {
+    if (!flash) return;
+    flash = null;
+    render(last?.pullRequests ?? [], last?.failure);
   }
 
   async function updateWithMain(pullRequest, button) {
@@ -535,9 +727,15 @@
 
   function render(pullRequests, failure) {
     last = { pullRequests, failure };
-    const key = JSON.stringify([view, pullRequests, failure?.message, collapsed]);
+    const key = JSON.stringify([
+      view,
+      pullRequests,
+      failure?.message,
+      collapsed,
+      flash,
+    ]);
     if (key === shown) return;
-    if (!pullRequests.length && !failure) {
+    if (!pullRequests.length && !failure && !flash) {
       hide();
       return;
     }
@@ -553,12 +751,19 @@
     );
     let title = `PRs abertos · ${pullRequests.length}`;
     let announcement = '';
+    let dot = worst;
     if (failure) {
       title = 'GitHub sem resposta';
+      dot = 'failure';
+    } else if (!pullRequests.length) {
+      title = flash.tone === 'busy' ? 'Aguarde…' : 'Aviso do painel';
+      dot = noticeStates[flash.tone];
     } else if (view.branch) {
       title = `PR #${pullRequests[0].number} · ${stateLabels[worst]}`;
       announcement = `PR #${pullRequests[0].number}: ${stateLabels[worst]}`;
     }
+    // A notice that is not work in progress interrupts, as an alert.
+    if (flash?.tone === 'busy') announcement = flash.text;
     announcer.textContent = announcement;
 
     const toggle = h(
@@ -578,7 +783,7 @@
       },
       h('span', {
         class: 'pr-status__dot',
-        'data-state': failure ? 'failure' : worst,
+        'data-state': dot,
         'aria-hidden': 'true',
       }),
       h('span', { class: 'pr-status__title' }, title),
@@ -587,6 +792,16 @@
     const body = h(
       'div',
       { class: 'pr-status__body', id: 'pr-status-body', hidden: collapsed },
+      flash &&
+        h(
+          'p',
+          {
+            class: 'pr-status__notice',
+            'data-tone': flash.tone,
+            role: flash.tone === 'busy' ? undefined : 'alert',
+          },
+          flash.text,
+        ),
       failure
         ? [
             h(
@@ -611,6 +826,7 @@
     const next = github && currentView();
     if (JSON.stringify(next) !== JSON.stringify(view)) {
       view = next;
+      flash = null;
       hide();
     }
     if (!view || document.hidden) return;
@@ -657,5 +873,7 @@
     document.addEventListener('visibilitychange', refresh);
     // Before Decap's own handlers, which React attaches to its root.
     document.addEventListener('click', stopLockedPublish, true);
+    document.addEventListener('click', takeOver, true);
+    document.addEventListener('keydown', takeOver, true);
   });
 })();
