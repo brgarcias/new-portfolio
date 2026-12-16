@@ -18,7 +18,8 @@
         ]
       }
     ],
-    "earlier": false
+    "earlier": false,
+    "hidden": true
   },
   "pt": {
     "company": "Domy",
@@ -39,7 +40,8 @@
         ]
       }
     ],
-    "earlier": false
+    "earlier": false,
+    "hidden": true
   },
   "es": {
     "company": "Domy",
@@ -60,6 +62,7 @@
         ]
       }
     ],
-    "earlier": false
+    "earlier": false,
+    "hidden": true
   }
 }
