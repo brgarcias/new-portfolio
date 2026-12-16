@@ -6,7 +6,7 @@
         "title": "Backend Engineering",
         "text": "API design, from the schema and resolvers down to query performance, and the webhooks and third-party integrations around it. FastAPI and .NET Core where the system called for them.",
         "stack": "Node.js, TypeScript, NestJS, GraphQL, REST APIs, Python (FastAPI), .NET Core",
-        "where": "PayPal, AB InBev, Serasa, Domy, Trocafone",
+        "where": "PayPal, AB InBev, Serasa, Trocafone",
         "metric": "30%",
         "metricLabel": "faster API, after optimizing resolvers and batching queries"
       },
@@ -14,7 +14,7 @@
         "title": "Distributed Systems",
         "text": "Microservices behind API and GraphQL gateways, event-driven flows, asynchronous processing on queues, idempotent message processing and services that run many tasks at once.",
         "stack": "SQS, SNS, Step Functions, API Gateway",
-        "where": "PayPal, Serasa, Domy, Trocafone",
+        "where": "PayPal, Serasa, Trocafone",
         "metric": "",
         "metricLabel": ""
       },
@@ -22,7 +22,7 @@
         "title": "Cloud Architecture",
         "text": "Serverless flows and containerized services in production, on AWS and on Azure Kubernetes Service.",
         "stack": "AWS Lambda, API Gateway, SQS, SNS, DynamoDB, ECS, Step Functions, EventBridge, CloudFront, CloudWatch, S3, Docker, Kubernetes, Azure",
-        "where": "Serasa, Domy, AB InBev, Trocafone",
+        "where": "Serasa, AB InBev, Trocafone",
         "metric": "40%",
         "metricLabel": "lower latency in real-time APIs, with serverless processing on S3, SQS and Lambda"
       },
