@@ -81,8 +81,15 @@ export interface SectionHeader {
   quote?: { text: string; author: string };
 }
 
+// An entry of one of the lists, a file in content/<list>/. The panel's
+// "Despublicar" sets `hidden`, the same in every language: the entry stays in
+// content/ and in the panel, and the site leaves it out.
+export interface ListEntry {
+  hidden?: boolean;
+}
+
 // content/experiences/*.json, one file per role.
-export interface ExperienceEntry {
+export interface ExperienceEntry extends ListEntry {
   company: string;
   title: string;
   // "YYYY-MM". The role without an end is the current one.
@@ -99,7 +106,7 @@ export interface ExperienceEntry {
 }
 
 // content/education/*.json, one file per step.
-export interface EducationEntry {
+export interface EducationEntry extends ListEntry {
   order: number;
   label: string;
   title: string;
@@ -107,7 +114,7 @@ export interface EducationEntry {
 }
 
 // content/courses/*.json, one file per course.
-export interface CourseEntry {
+export interface CourseEntry extends ListEntry {
   order: number;
   title: string;
   subtitle: string;
@@ -119,7 +126,7 @@ export interface CourseEntry {
 }
 
 // content/projects/*.json, one file per project.
-export interface ProjectEntry {
+export interface ProjectEntry extends ListEntry {
   order: number;
   eyebrow: string;
   title: string;
@@ -138,7 +145,7 @@ export interface ProjectEntry {
 // content/cases/*.json, one file per case study of the projects section.
 // The result, the decisions and what it taught are optional: an empty part does
 // not show. The first by order is the featured one.
-export interface CaseEntry {
+export interface CaseEntry extends ListEntry {
   order: number;
   company: string;
   period: string;
@@ -172,7 +179,7 @@ export interface ContributingContent {
 }
 
 // content/initiatives/*.json, one file per photo of the contributing section.
-export interface InitiativeEntry {
+export interface InitiativeEntry extends ListEntry {
   order: number;
   title: string;
   description: string;

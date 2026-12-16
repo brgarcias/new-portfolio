@@ -4,12 +4,13 @@ import {
   type Page,
   type Route,
 } from '@playwright/test';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
 // The content panel (/admin) works on GitHub, so these tests answer for it:
-// main has the test content, and a pull request opened by the panel changes
-// the About text.
+// main has the test content, a pull request opened by the panel changes the
+// About text, and the branches and pull requests a test opens are kept, so
+// the panel finds them again.
 
 test.skip(({ isMobile }) => isMobile, 'O painel é usado no computador.');
 
@@ -33,6 +34,23 @@ type CommitInput = {
     deletions: { path: string }[];
   };
 };
+type Checks = 'pending' | 'green' | 'failure';
+type ChangedFile = { filename: string; status: string; sha: string };
+type Pull = {
+  number: number;
+  title: string;
+  body: string;
+  branch: string;
+  head: string;
+  labels: string[];
+  // What the branch changes on main.
+  files: ChangedFile[];
+  state: 'open' | 'closed' | 'merged';
+  // Its own checks, when they are not github.checks.
+  checks?: Checks;
+  // Opened from a fork, by someone who cannot write to the repository.
+  fork?: boolean;
+};
 
 async function fakeGitHub(page: Page) {
   const blobs = new Map<string, string>();
@@ -43,41 +61,89 @@ async function fakeGitHub(page: Page) {
   };
   const about = readFileSync(path.join(contentDir, 'site/about.json'), 'utf8');
   const github = {
-    checks: 'pending' as 'pending' | 'green' | 'failure',
+    checks: 'pending' as Checks,
     behind: false,
+    conflict: false,
     refuseMerge: false,
     merged: false,
     commits: 0,
     head: 'head1',
     file: blob(about.replace('Technologies & tools', 'Technologies and tools')),
+    // The branches and the pull requests the test opened, numbered from 32.
+    branches: new Map<string, { head: string; files: ChangedFile[] }>(),
+    pulls: [] as Pull[],
+    // The files of the media library.
+    media: [] as string[],
+    // Whether the tests' copy of the content, in tests/fixtures/content, has
+    // the same entries. It does not for an entry created after it was made,
+    // and null is a folder GitHub fails to read.
+    copy: true as boolean | null,
+    // More files of content/, by path under it, with their text.
+    extra: {} as Record<string, string>,
+    // A request that fails, such as "POST pulls", and one that takes a while.
+    fail: '',
+    slow: '',
     // Requests that change the repository.
     writes: [] as Write[],
   };
 
-  const pullRequest = () => ({
+  // The pull request of the About text, there until it is merged.
+  const aboutPull = (): Pull => ({
     number: 31,
     title,
-    state: 'open',
-    html_url: 'https://github.com/brgarcias/new-portfolio/pull/31',
-    head: { ref: branch, sha: github.head, repo: { fork: false } },
+    body: '',
+    branch,
+    head: github.head,
+    labels: ['decap-cms/pending_publish'],
+    files: [
+      {
+        filename: 'content/site/about.json',
+        status: 'modified',
+        sha: github.file,
+      },
+    ],
+    state: github.merged ? 'merged' : 'open',
+  });
+  const everyPull = () => [aboutPull(), ...github.pulls];
+  const openPulls = (head?: string | null) =>
+    everyPull().filter(
+      (pull) => pull.state === 'open' && (!head || pull.branch === head),
+    );
+
+  // A pull request as the REST API gives it.
+  const rest = (pull: Pull) => ({
+    number: pull.number,
+    title: pull.title,
+    body: pull.body,
+    state: pull.state === 'open' ? 'open' : 'closed',
+    html_url: `https://github.com/brgarcias/new-portfolio/pull/${pull.number}`,
+    head: {
+      ref: pull.branch,
+      sha: pull.head,
+      repo: { fork: Boolean(pull.fork) },
+    },
     base: { ref: 'main', sha: 'main1', repo: { fork: false } },
-    labels: [{ id: 1, name: 'decap-cms/pending_publish' }],
+    labels: pull.labels.map((name, id) => ({ id: id + 1, name })),
     user: { login: 'brgarcias' },
     updated_at: '2026-10-24T17:39:31Z',
   });
 
-  const status = () => {
-    const done = github.checks !== 'pending';
-    const quality = github.checks === 'green' ? 'SUCCESS' : 'FAILURE';
+  // And as the panel's status query reads it.
+  const status = (pull: Pull) => {
+    const checks = pull.checks ?? github.checks;
+    const done = checks !== 'pending';
+    const quality = checks === 'green' ? 'SUCCESS' : 'FAILURE';
     let mergeStateStatus = 'BLOCKED';
-    if (github.behind) mergeStateStatus = 'BEHIND';
-    else if (github.checks === 'green') mergeStateStatus = 'CLEAN';
+    if (github.conflict) mergeStateStatus = 'DIRTY';
+    else if (github.behind) mergeStateStatus = 'BEHIND';
+    else if (checks === 'green') mergeStateStatus = 'CLEAN';
     return {
-      number: 31,
-      title,
-      url: 'https://github.com/brgarcias/new-portfolio/pull/31',
-      headRefName: branch,
-      headRefOid: github.head,
+      number: pull.number,
+      title: pull.title,
+      url: `https://github.com/brgarcias/new-portfolio/pull/${pull.number}`,
+      headRefName: pull.branch,
+      headRefOid: pull.head,
+      isCrossRepository: Boolean(pull.fork),
       mergeStateStatus,
       commits: {
         nodes: [
@@ -105,7 +171,7 @@ async function fakeGitHub(page: Page) {
                       __typename: 'StatusContext',
                       context: 'netlify/brgarcias-portfolio/deploy-preview',
                       state: 'SUCCESS',
-                      targetUrl: preview,
+                      targetUrl: `https://deploy-preview-${pull.number}--brgarcias-portfolio.netlify.app`,
                     },
                   ],
                 },
@@ -117,6 +183,31 @@ async function fakeGitHub(page: Page) {
     };
   };
 
+  // A folder of content as the panel's query reads it: its folders, and the
+  // text of each file in them.
+  const tree = (dir: string) => ({
+    entries: readdirSync(dir).map((folder) => ({
+      name: folder,
+      object: {
+        entries: readdirSync(path.join(dir, folder)).map((name) => ({
+          name,
+          object: { text: readFileSync(path.join(dir, folder, name), 'utf8') },
+        })),
+      },
+    })),
+  });
+
+  // The content, with the files a test added to it.
+  const withExtra = (content: ReturnType<typeof tree> | null) => {
+    for (const [file, text] of Object.entries(github.extra)) {
+      const [folder, name] = file.split('/');
+      content?.entries
+        .find((entry) => entry.name === folder)
+        ?.object.entries.push({ name, object: { text } });
+    }
+    return content;
+  };
+
   async function handle(route: Route) {
     const request = route.request();
     const url = new URL(request.url());
@@ -124,9 +215,6 @@ async function fakeGitHub(page: Page) {
     const method = request.method();
     const json = (body: unknown, status = 200) =>
       route.fulfill({ status, json: body });
-    // Only the pull request of the About text exists.
-    const head = url.searchParams.get('head');
-    const open = !github.merged && (!head || head === `brgarcias:${branch}`);
 
     if (pathname === '/graphql') {
       const { query, variables } = request.postDataJSON();
@@ -137,19 +225,82 @@ async function fakeGitHub(page: Page) {
           path: 'createCommitOnBranch',
           body: input,
         });
-        const contents = input.fileChanges.additions[0].contents;
-        github.file = blob(Buffer.from(contents, 'base64').toString());
+        if (github.fail === 'POST createCommitOnBranch') {
+          return json({ errors: [{ message: 'Something went wrong.' }] });
+        }
+        const files = [
+          ...input.fileChanges.additions.map((file) => ({
+            filename: file.path,
+            status: 'modified',
+            sha: blob(Buffer.from(file.contents, 'base64').toString()),
+          })),
+          ...input.fileChanges.deletions.map((file) => ({
+            filename: file.path,
+            status: 'removed',
+            sha: 'removed',
+          })),
+        ];
         github.commits += 1;
-        github.head = `head${github.commits + 1}`;
+        const oid = `head${github.commits + 1}`;
+        const name = input.branch.branchName;
+        if (name === branch) {
+          github.file = files[0].sha;
+          github.head = oid;
+        } else {
+          const created = github.branches.get(name);
+          if (created?.head !== input.expectedHeadOid) {
+            return json({
+              errors: [{ message: `No branch "${name}" at that commit.` }],
+            });
+          }
+          created.head = oid;
+          created.files = files;
+          for (const pull of openPulls(name)) {
+            pull.head = oid;
+            pull.files = files;
+          }
+        }
+        return json({ data: { createCommitOnBranch: { commit: { oid } } } });
+      }
+      // What the content names, and which of an entry's images exist. The
+      // images are the ones in public/, as on main.
+      if (query.includes('fragment files')) {
+        const asked = variables as Record<string, string>;
+        const folders = {
+          content: 'main:content',
+          copy: 'main:tests/fixtures/content',
+        };
+        const read = (folder: keyof typeof folders) =>
+          asked[folder] === folders[folder] ? tree(contentDir) : null;
+        // The copy may lack the entry, or be a folder GitHub fails to read.
+        let copy = read('copy');
+        if (github.copy === false) copy = { entries: [] };
+        if (github.copy === null) copy = null;
+        const images = Object.entries(asked)
+          .filter(([alias]) => alias.startsWith('image'))
+          .map(([alias, expression]) => [
+            alias,
+            existsSync(
+              path.join(process.cwd(), expression.replace(/^main:/, '')),
+            )
+              ? { oid: `oid-${alias}` }
+              : null,
+          ]);
         return json({
-          data: { createCommitOnBranch: { commit: { oid: github.head } } },
+          data: {
+            repository: {
+              content: withExtra(read('content')),
+              copy,
+              ...Object.fromEntries(images),
+            },
+          },
         });
       }
-      const listed =
-        !github.merged && (!variables.head || variables.head === branch);
       return json({
         data: {
-          repository: { pullRequests: { nodes: listed ? [status()] : [] } },
+          repository: {
+            pullRequests: { nodes: openPulls(variables.head).map(status) },
+          },
         },
       });
     }
@@ -160,6 +311,11 @@ async function fakeGitHub(page: Page) {
         body: request.postDataJSON(),
       });
     }
+    const asked = `${method} ${pathname.slice(repo.length + 1)}`;
+    if (github.slow === asked) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+    if (github.fail === asked) return json({ message: 'Server Error' }, 500);
 
     if (pathname === '/user' || pathname.startsWith('/users/')) {
       return json({ login: 'brgarcias', name: 'Bruno Garcia' });
@@ -170,37 +326,90 @@ async function fakeGitHub(page: Page) {
         permissions: { push: true },
       });
     }
-    if (pathname === `${repo}/pulls`) return json(open ? [pullRequest()] : []);
-    if (pathname === `${repo}/pulls/31/merge`) {
-      if (github.refuseMerge) {
-        return json(
-          { message: 'Required status check "quality" is failing.' },
-          405,
-        );
+    if (pathname === `${repo}/pulls`) {
+      if (method === 'POST') {
+        const asked = request.postDataJSON() as {
+          title: string;
+          body?: string;
+          head: string;
+        };
+        const name = asked.head.replace(/^brgarcias:/, '');
+        const created = github.branches.get(name);
+        const pull: Pull = {
+          number: 32 + github.pulls.length,
+          title: asked.title,
+          body: asked.body ?? '',
+          branch: name,
+          head: created?.head ?? 'main1',
+          labels: [],
+          files: created?.files ?? [],
+          state: 'open',
+        };
+        github.pulls.push(pull);
+        return json(rest(pull), 201);
       }
-      github.merged = true;
-      return json({ merged: true });
+      const head = url.searchParams.get('head')?.replace(/^brgarcias:/, '');
+      return json(openPulls(head).map(rest));
     }
-    if (pathname === `${repo}/pulls/31/update-branch`) {
-      return json({ message: 'Updating pull request branch.' }, 202);
+    const pullPath = /\/pulls\/(\d+)(\/merge|\/update-branch)?$/.exec(pathname);
+    if (pullPath) {
+      const pull = github.pulls.find(
+        (created) => created.number === Number(pullPath[1]),
+      );
+      if (pullPath[2] === '/update-branch') {
+        return json({ message: 'Updating pull request branch.' }, 202);
+      }
+      if (pullPath[2] === '/merge') {
+        if (github.refuseMerge) {
+          return json(
+            { message: 'Required status check "quality" is failing.' },
+            405,
+          );
+        }
+        if (pull) pull.state = 'merged';
+        else github.merged = true;
+        return json({ merged: true });
+      }
+      if (method === 'PATCH' && pull) {
+        pull.state = 'closed';
+        return json(rest(pull));
+      }
     }
-    if (pathname === `${repo}/git/refs/heads/${branch}`) {
+    const labelled = /\/issues\/(\d+)\/labels$/.exec(pathname);
+    if (labelled && method === 'PUT') {
+      const pull = github.pulls.find(
+        (created) => created.number === Number(labelled[1]),
+      );
+      const { labels } = request.postDataJSON() as { labels: string[] };
+      if (pull) pull.labels = labels;
+      return json(labels.map((name, id) => ({ id: id + 1, name })));
+    }
+    if (pathname === `${repo}/git/refs` && method === 'POST') {
+      const { ref, sha } = request.postDataJSON() as {
+        ref: string;
+        sha: string;
+      };
+      github.branches.set(ref.replace('refs/heads/', ''), {
+        head: sha,
+        files: [],
+      });
+      return json({ ref, object: { sha } }, 201);
+    }
+    const ref = `${repo}/git/refs/heads/`;
+    if (pathname.startsWith(ref) && method === 'DELETE') {
+      github.branches.delete(pathname.slice(ref.length));
       return route.fulfill({ status: 204 });
     }
     if (pathname === `${repo}/branches/main`) {
       return json({ commit: { sha: 'main1' } });
     }
-    if (pathname.startsWith(`${repo}/compare/`)) {
+    const compared = /\/compare\/.+?\.\.\.(.+)$/.exec(pathname);
+    if (compared) {
+      const pull =
+        everyPull().find((each) => each.head === compared[1]) ?? aboutPull();
       return json({
         behind_by: github.behind ? 1 : 0,
-        files: [
-          {
-            filename: 'content/site/about.json',
-            status: 'modified',
-            sha: github.file,
-            patch: '@@ -1 +1 @@',
-          },
-        ],
+        files: pull.files.map((file) => ({ ...file, patch: '@@ -1 +1 @@' })),
       });
     }
     const folder = /\/git\/trees\/main:content\/(.+)$/.exec(pathname);
@@ -214,7 +423,17 @@ async function fakeGitHub(page: Page) {
         })),
       });
     }
-    // The media folders.
+    // The media folders: the library's, and one per list with images.
+    if (pathname === `${repo}/git/trees/main:public/images/uploads`) {
+      return json({
+        tree: github.media.map((name) => ({
+          path: name,
+          type: 'blob',
+          sha: blob(name),
+          size: name.length,
+        })),
+      });
+    }
     if (pathname.startsWith(`${repo}/git/trees/`)) return json({ tree: [] });
     const file = /\/git\/blobs\/(.+)$/.exec(pathname);
     if (file && blobs.has(file[1])) {
@@ -248,9 +467,66 @@ async function refreshCard(page: Page) {
   );
 }
 
+const statusCard = (page: Page) =>
+  page.getByRole('region', { name: 'Status no GitHub' });
+
+// Opens an entry of a list, as published on main.
+async function openEntry(page: Page, list: string, slug: string) {
+  await page.goto(`/admin#/collections/${list}/entries/${slug}`);
+  await expect(page.getByRole('button', { name: 'Publicado' })).toBeVisible();
+}
+
+async function chooseUnpublish(page: Page) {
+  await page.getByRole('button', { name: 'Publicado' }).click();
+  await page.getByRole('menuitem', { name: 'Despublicar' }).click();
+}
+
+async function chooseRemoval(page: Page) {
+  await page.getByRole('button', { name: 'Excluir entrada publicada' }).click();
+}
+
+// Asks for the removal of the test content's hidden project, which opens
+// the pull request #32, and waits for the card to show it.
+async function askRemoval(page: Page) {
+  const github = await fakeGitHub(page);
+  github.copy = false;
+  await openEntry(page, 'projects', '99-exemplo-desativado');
+  await chooseRemoval(page);
+  await expect(statusCard(page).locator('.pr-status__toggle')).toHaveText(
+    'Remoção · PR #32 · checks rodando',
+  );
+  return github;
+}
+
+const removalRef = `${repo}/git/refs/heads/cms-remove/projects/99-exemplo-desativado`;
+const trocafone = 'content/experiences/2021-03-trocafone.json';
+const unpublishQuestion =
+  'Despublicar este item? O painel abre um PR que o marca como desativado. Depois de publicado, ele sai do site e continua salvo aqui no painel.';
+const unsavedWarning =
+  ' As alterações que você não salvou neste formulário serão perdidas.';
+const removalQuestion =
+  'Remover este item de vez? O painel abre um PR que apaga o arquivo do item e as imagens que só ele usa. Depois de publicado, só o histórico do Git guarda uma cópia.';
+const publishRemovalQuestion =
+  'Publicar a remoção agora? O item sai do site e do painel.';
+const cancelRemovalQuestion =
+  'Cancelar a remoção? O PR é fechado e o item fica como está.';
+// What opening a pull request for an entry writes: nothing on main.
+const opensPullRequest = [
+  `POST ${repo}/git/refs`,
+  'POST createCommitOnBranch',
+  `POST ${repo}/pulls`,
+];
+
+// The questions the panel asked, and the answer the next ones get.
+let dialogs = { accept: true, seen: [] as string[] };
+
 test.beforeEach(async ({ page }) => {
-  // Decap confirms before publishing and deleting.
-  page.on('dialog', (dialog) => dialog.accept());
+  // Decap and the panel confirm before publishing, unpublishing and deleting.
+  dialogs = { accept: true, seen: [] };
+  page.on('dialog', (dialog) => {
+    dialogs.seen.push(dialog.message());
+    return dialogs.accept ? dialog.accept() : dialog.dismiss();
+  });
   await page.addInitScript(() =>
     localStorage.setItem(
       'decap-cms-user',
@@ -427,15 +703,508 @@ test('não grava direto na main', async ({ page }) => {
     ),
   ).toBeVisible();
   expect(writes(github)).toEqual([`PUT ${repo}/pulls/31/merge`]);
+});
 
-  // Unpublishing deletes the entry from main, another commit to main.
-  await page.goto('/admin#/collections/experiences/entries/2021-03-trocafone');
-  await page.getByRole('button', { name: 'Publicado' }).click();
-  await page.getByText('Despublicar').click();
+test('não apaga mídia direto na main', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  github.media = ['solta.webp'];
+  await page.goto('/admin#/collections/experiences');
+  await page.getByRole('button', { name: 'Mídia' }).click();
+  await page.getByText('solta.webp').click();
+  // Decap deletes a file of the library with a commit to main.
+  await page.getByRole('button', { name: 'Excluir selecionado' }).click();
   await expect(
     page.getByText(
-      /^Falha ao cancelar a publicação da entrada: a main só aceita mudanças por PR/,
+      'a main só aceita mudanças por PR, e o painel não grava nela direto. Envie imagens pelo campo do próprio item. Para apagar uma imagem solta, use o GitHub.',
     ),
   ).toBeVisible();
-  expect(writes(github)).toEqual([`PUT ${repo}/pulls/31/merge`]);
+  expect(writes(github)).toEqual([]);
+});
+
+test('marca os itens desativados na lista e filtra por eles', async ({
+  page,
+}) => {
+  await fakeGitHub(page);
+  await page.goto('/admin#/collections/experiences');
+  const titles = page.locator('a[href*="/entries/"] h2');
+  const hidden = '(desativado) Exemplo desativado — Item de teste (2016-01)';
+  await expect(titles.filter({ hasText: 'Exemplo desativado' })).toHaveText(
+    hidden,
+  );
+  await expect(titles.filter({ hasText: 'Trocafone' })).toHaveText(
+    'Trocafone — Tech Lead (2021-03)',
+  );
+  await expect(titles).toHaveCount(9);
+
+  await page.getByRole('button', { name: 'Filtrar por' }).click();
+  await page.getByRole('menuitem', { name: 'Desativados' }).click();
+  await expect(titles).toHaveText([hidden]);
+
+  // The entry's own switch is what turns it back on.
+  await titles.first().click();
+  await expect(
+    page.getByRole('switch', { name: 'Desativado' }).first(),
+  ).toHaveAttribute('aria-checked', 'true');
+
+  // Every list has the mark and the filter.
+  await page.goto('/admin#/collections/projects');
+  await expect(titles.filter({ hasText: 'Exemplo desativado' })).toHaveText(
+    '(desativado) 99. Exemplo desativado',
+  );
+  for (const list of ['education', 'courses', 'cases', 'initiatives']) {
+    await page.goto(`/admin#/collections/${list}`);
+    await expect(
+      page.getByRole('button', { name: 'Filtrar por' }),
+    ).toBeVisible();
+  }
+});
+
+test('despublica um item num PR que o marca como desativado', async ({
+  page,
+}) => {
+  const github = await fakeGitHub(page);
+  await openEntry(page, 'experiences', '2021-03-trocafone');
+  await chooseUnpublish(page);
+
+  // The page loads again, with the pull request the panel opened.
+  await expect(statusCard(page).locator('.pr-status__toggle')).toHaveText(
+    'PR #32 · checks rodando',
+  );
+  await expect(
+    page.getByRole('switch', { name: 'Desativado' }).first(),
+  ).toHaveAttribute('aria-checked', 'true');
+  expect(dialogs.seen).toEqual([unpublishQuestion]);
+
+  // A branch, one commit that GitHub signs, the pull request and Decap's
+  // label, ready to publish.
+  expect(writes(github)).toEqual([
+    ...opensPullRequest,
+    `PUT ${repo}/issues/32/labels`,
+  ]);
+  const [ref, commit, pull, labels] = github.writes.map((write) => write.body);
+  const headline =
+    'chore(conteúdo): desativa "2021-03-trocafone" em Experiência';
+  expect(ref).toEqual({
+    ref: 'refs/heads/cms/experiences/2021-03-trocafone',
+    sha: 'main1',
+  });
+  expect(commit).toMatchObject({
+    branch: { branchName: 'cms/experiences/2021-03-trocafone' },
+    expectedHeadOid: 'main1',
+    message: { headline },
+  });
+  expect(pull).toMatchObject({ title: headline, base: 'main' });
+  expect(labels).toEqual({ labels: ['decap-cms/pending_publish'] });
+
+  // The file is the one on main, in Decap's format, hidden in every language.
+  const { additions, deletions } = (commit as CommitInput).fileChanges;
+  expect(deletions).toEqual([]);
+  expect(additions.map((file) => file.path)).toEqual([trocafone]);
+  const published = JSON.parse(
+    readFileSync(path.join(process.cwd(), 'tests/fixtures', trocafone), 'utf8'),
+  ) as Record<string, object>;
+  const hidden = Object.fromEntries(
+    Object.entries(published).map(([language, fields]) => [
+      language,
+      { ...fields, hidden: true },
+    ]),
+  );
+  expect(Buffer.from(additions[0].contents, 'base64').toString()).toBe(
+    `${JSON.stringify(hidden, null, 2)}\n`,
+  );
+});
+
+test('despublica pelo teclado', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  const entries = ['2021-03-trocafone', '2024-09-serasa'];
+  for (const [index, key] of ['Enter', 'Space'].entries()) {
+    await openEntry(page, 'experiences', entries[index]);
+    await page.getByRole('button', { name: 'Publicado' }).focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(
+      page.getByRole('menuitem', { name: 'Despublicar' }),
+    ).toBeFocused();
+    await page.keyboard.press(key);
+    await expect(statusCard(page).locator('.pr-status__toggle')).toHaveText(
+      `PR #${32 + index} · checks rodando`,
+    );
+  }
+  expect(github.pulls.map((pull) => pull.branch)).toEqual(
+    entries.map((slug) => `cms/experiences/${slug}`),
+  );
+});
+
+test('avisa quando o item já está desativado', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  await openEntry(page, 'experiences', '2016-01-exemplo-desativado');
+  await chooseUnpublish(page);
+  await expect(statusCard(page)).toContainText(
+    'Este item já está desativado. Para voltar ao site, desligue “Desativado”, salve e publique.',
+  );
+  expect(dialogs.seen).toEqual([]);
+  expect(writes(github)).toEqual([]);
+});
+
+test('avisa que as alterações não salvas se perdem', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  await openEntry(page, 'experiences', '2021-03-trocafone');
+  const role = page.getByRole('textbox', { name: 'Cargo' }).first();
+  await role.fill('Tech Lead II');
+  dialogs.accept = false;
+  await chooseUnpublish(page);
+  await expect
+    .poll(() => dialogs.seen)
+    .toEqual([unpublishQuestion + unsavedWarning]);
+  // Answering no leaves everything as it was, with the menu closed.
+  await expect(page.getByRole('menuitem')).toHaveCount(0);
+  await expect(role).toHaveValue('Tech Lead II');
+  expect(writes(github)).toEqual([]);
+});
+
+test('abre um só PR com dois pedidos seguidos', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  github.slow = 'POST pulls';
+  await openEntry(page, 'experiences', '2021-03-trocafone');
+  await chooseUnpublish(page);
+  await expect(statusCard(page)).toContainText(
+    'Abrindo o PR que desativa o item…',
+  );
+  // Asked again while GitHub still answers the first: nothing happens.
+  await chooseUnpublish(page);
+  await expect(statusCard(page).locator('.pr-status__toggle')).toHaveText(
+    'PR #32 · checks rodando',
+  );
+  expect(dialogs.seen).toEqual([unpublishQuestion]);
+  expect(writes(github)).toEqual([
+    ...opensPullRequest,
+    `PUT ${repo}/issues/32/labels`,
+  ]);
+});
+
+test('desfaz a branch quando o GitHub falha ao abrir o PR', async ({
+  page,
+}) => {
+  const github = await fakeGitHub(page);
+  github.fail = 'POST pulls';
+  await openEntry(page, 'experiences', '2021-03-trocafone');
+  await chooseUnpublish(page);
+  await expect(statusCard(page)).toContainText('Não consegui despublicar:');
+  expect(writes(github)).toEqual([
+    ...opensPullRequest,
+    `DELETE ${repo}/git/refs/heads/cms/experiences/2021-03-trocafone`,
+  ]);
+
+  // Nothing was left behind, so asking again works.
+  github.fail = '';
+  await chooseUnpublish(page);
+  await expect(statusCard(page).locator('.pr-status__toggle')).toHaveText(
+    'PR #32 · checks rodando',
+  );
+});
+
+test('abre um PR de remoção com o item e as imagens que só ele usa', async ({
+  page,
+}) => {
+  const github = await fakeGitHub(page);
+  github.copy = false;
+  await openEntry(page, 'projects', '04-saldofone');
+  await chooseRemoval(page);
+  await expect.poll(() => writes(github)).toEqual(opensPullRequest);
+  expect(dialogs.seen).toEqual([removalQuestion]);
+
+  const [ref, commit, pull] = github.writes.map((write) => write.body);
+  const headline = 'chore(conteúdo): remove "04-saldofone" de Projeto';
+  expect(ref).toEqual({
+    ref: 'refs/heads/cms-remove/projects/04-saldofone',
+    sha: 'main1',
+  });
+  expect(commit).toMatchObject({
+    branch: { branchName: 'cms-remove/projects/04-saldofone' },
+    expectedHeadOid: 'main1',
+    message: { headline },
+  });
+  // The file and the preview, which only this project uses. The other image
+  // is also the one of the case study about the same system, and stays.
+  const removed = [
+    'content/projects/04-saldofone.json',
+    'public/images/projects/saldofone-dashboard-preview-card.webp',
+  ];
+  expect((commit as CommitInput).fileChanges).toEqual({
+    additions: [],
+    deletions: removed.map((file) => ({ path: file })),
+  });
+  expect(pull).toMatchObject({
+    title: headline,
+    base: 'main',
+    body: `Remoção pedida no painel de conteúdo.\n\nApaga:\n${removed.map((file) => `- \`${file}\``).join('\n')}`,
+  });
+  // Without Decap's label, and off its cms/ branches, which it takes for
+  // entries of the workflow.
+  expect(github.pulls).toMatchObject([
+    { branch: 'cms-remove/projects/04-saldofone', labels: [] },
+  ]);
+});
+
+test('mantém as imagens que a cópia dos testes usa', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  await openEntry(page, 'projects', '04-saldofone');
+  await chooseRemoval(page);
+  await expect.poll(() => writes(github)).toEqual(opensPullRequest);
+  // tests/fixtures/content names both images: without them, the build of
+  // the tests would break.
+  expect((github.writes[1].body as CommitInput).fileChanges.deletions).toEqual([
+    { path: 'content/projects/04-saldofone.json' },
+  ]);
+
+  // A folder the panel cannot read may name them too: no image leaves.
+  github.copy = null;
+  await openEntry(page, 'projects', '05-malka-rh');
+  await chooseRemoval(page);
+  await expect
+    .poll(() => writes(github))
+    .toEqual([...opensPullRequest, ...opensPullRequest]);
+  expect((github.writes[4].body as CommitInput).fileChanges.deletions).toEqual([
+    { path: 'content/projects/05-malka-rh.json' },
+  ]);
+});
+
+test('não abre duas remoções do mesmo item', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  github.copy = false;
+  await openEntry(page, 'projects', '99-exemplo-desativado');
+  await chooseRemoval(page);
+  await expect.poll(() => writes(github)).toEqual(opensPullRequest);
+  // Its images are not on main, so only the file goes.
+  expect((github.writes[1].body as CommitInput).fileChanges.deletions).toEqual([
+    { path: 'content/projects/99-exemplo-desativado.json' },
+  ]);
+
+  await chooseRemoval(page);
+  await expect(statusCard(page)).toContainText(
+    'Já existe uma remoção aberta para este item: PR #32.',
+  );
+  expect(dialogs.seen).toEqual([removalQuestion]);
+  expect(writes(github)).toEqual(opensPullRequest);
+});
+
+test('desfaz a branch quando o GitHub falha ao abrir a remoção', async ({
+  page,
+}) => {
+  const github = await fakeGitHub(page);
+  github.fail = 'POST pulls';
+  await openEntry(page, 'projects', '04-saldofone');
+  await chooseRemoval(page);
+  await expect(statusCard(page)).toContainText('Não consegui abrir a remoção:');
+  expect(writes(github)).toEqual([
+    ...opensPullRequest,
+    `DELETE ${repo}/git/refs/heads/cms-remove/projects/04-saldofone`,
+  ]);
+});
+
+test('só publica a remoção com tudo verde', async ({ page }) => {
+  const github = await askRemoval(page);
+  const card = statusCard(page);
+  const toggle = card.locator('.pr-status__toggle');
+  const publish = card.getByRole('button', { name: 'Publicar remoção' });
+  await expect(card.locator('.pr-status__summary')).toHaveText(
+    '2 de 3 checks prontos. “Publicar remoção” libera quando tudo ficar verde.',
+  );
+  await expect(card.getByRole('listitem')).toHaveText([
+    /Deploy Preview\s*passou/,
+    /Pages changed\s*ignorado/,
+    /quality\s*rodando/,
+  ]);
+
+  // The button looks blocked, and a click on it only says why. Playwright
+  // takes aria-disabled for a button that cannot be clicked, so it is forced.
+  await expect(publish).toHaveAttribute('aria-disabled', 'true');
+  await publish.click({ force: true });
+  await expect(card).toContainText(
+    'os checks do PR #32 ainda estão rodando. Publique quando tudo ficar verde.',
+  );
+  expect(writes(github)).toEqual(opensPullRequest);
+
+  // The card may be out of date: publishing asks GitHub again.
+  github.checks = 'green';
+  await refreshCard(page);
+  await expect(toggle).toHaveText('Remoção · PR #32 · tudo verde');
+  await expect(card.locator('.pr-status__summary')).toHaveText(
+    'Tudo verde: pode publicar a remoção.',
+  );
+  await expect(publish).toHaveAttribute('aria-disabled', 'false');
+  github.checks = 'pending';
+  await publish.click();
+  await expect(toggle).toHaveText('Remoção · PR #32 · checks rodando');
+  await expect(card).toContainText('os checks do PR #32 ainda estão rodando');
+  expect(writes(github)).toEqual(opensPullRequest);
+  expect(dialogs.seen).toEqual([removalQuestion]);
+
+  github.checks = 'green';
+  await refreshCard(page);
+  await expect(toggle).toHaveText('Remoção · PR #32 · tudo verde');
+  await publish.click();
+  // The panel goes back to the list and reads GitHub again.
+  await expect(page).toHaveURL(/#\/collections\/projects$/);
+  await expect(page.getByText('Malka RH').first()).toBeVisible();
+  await expect(card).toBeHidden();
+  expect(dialogs.seen).toEqual([removalQuestion, publishRemovalQuestion]);
+  // GitHub squash-merges the pull request and signs that commit.
+  expect(writes(github)).toEqual([
+    ...opensPullRequest,
+    `PUT ${repo}/pulls/32/merge`,
+    `DELETE ${removalRef}`,
+  ]);
+  expect(github.writes[3].body).toMatchObject({
+    merge_method: 'squash',
+    sha: 'head2',
+  });
+});
+
+test('não publica a remoção quando o GitHub recusa o merge', async ({
+  page,
+}) => {
+  const github = await askRemoval(page);
+  github.checks = 'green';
+  github.refuseMerge = true;
+  await refreshCard(page);
+  const card = statusCard(page);
+  await expect(card.locator('.pr-status__toggle')).toHaveText(
+    'Remoção · PR #32 · tudo verde',
+  );
+  await card.getByRole('button', { name: 'Publicar remoção' }).click();
+  // Decap would commit the removal to main instead.
+  await expect(card).toContainText(
+    'Não consegui publicar a remoção: o GitHub não aceitou o merge do PR #32. Confira os checks e tente de novo.',
+  );
+  expect(writes(github)).toEqual([
+    ...opensPullRequest,
+    `PUT ${repo}/pulls/32/merge`,
+  ]);
+});
+
+test('cancela a remoção', async ({ page }) => {
+  const github = await askRemoval(page);
+  const card = statusCard(page);
+  await card.getByRole('button', { name: 'Cancelar remoção' }).click();
+  await expect(card).toBeHidden();
+  expect(dialogs.seen).toEqual([removalQuestion, cancelRemovalQuestion]);
+  expect(writes(github)).toEqual([
+    ...opensPullRequest,
+    `PATCH ${repo}/pulls/32`,
+    `DELETE ${removalRef}`,
+  ]);
+  expect(github.writes[3].body).toEqual({ state: 'closed' });
+  // The entry is as it was, and its removal can be asked again.
+  await chooseRemoval(page);
+  await expect(card.locator('.pr-status__toggle')).toHaveText(
+    'Remoção · PR #33 · checks rodando',
+  );
+});
+
+test('diz o que fazer quando a remoção entra em conflito', async ({ page }) => {
+  const github = await askRemoval(page);
+  github.conflict = true;
+  await refreshCard(page);
+  const card = statusCard(page);
+  await expect(card.locator('.pr-status__toggle')).toHaveText(
+    'Remoção · PR #32 · com conflito',
+  );
+  await expect(card.locator('.pr-status__summary')).toHaveText(
+    'Este PR tem conflitos com a main: o item mudou depois do pedido. Cancele a remoção e peça de novo.',
+  );
+  const publish = card.getByRole('button', { name: 'Publicar remoção' });
+  await expect(publish).toHaveAttribute('aria-disabled', 'true');
+  await publish.click({ force: true });
+  await expect(card).toContainText(
+    'o PR #32 tem conflitos com a main. Cancele a remoção e peça de novo.',
+  );
+  expect(writes(github)).toEqual(opensPullRequest);
+});
+
+test('mostra as remoções no fluxo de trabalho, sem travar o Publicar dos outros itens', async ({
+  page,
+}) => {
+  const github = await askRemoval(page);
+  // The About text is ready, and the removal still waits for its checks.
+  github.checks = 'green';
+  github.pulls[0].checks = 'pending';
+  await page.goto('/admin#/workflow');
+  const card = statusCard(page);
+  await expect(card.locator('.pr-status__toggle')).toHaveText(
+    'PRs abertos · 2',
+  );
+  const removal = card.locator('.pr-status__pr', { hasText: 'Remoção' });
+  await expect(
+    removal.getByRole('link', {
+      name: '#32 Remove "99-exemplo-desativado" de Projeto',
+    }),
+  ).toHaveAttribute(
+    'href',
+    'https://github.com/brgarcias/new-portfolio/pull/32',
+  );
+  await expect(
+    removal.getByRole('button', { name: 'Publicar remoção' }),
+  ).toHaveAttribute('aria-disabled', 'true');
+  await expect(
+    removal.getByRole('button', { name: 'Cancelar remoção' }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Publicar alterações' }),
+  ).toHaveCSS('opacity', '1');
+});
+
+test('mantém a imagem que outro texto cita num link', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  github.copy = false;
+  // Not the value of a field, as in the case study: a link inside a text.
+  github.extra = {
+    'site/nota.json': JSON.stringify({
+      en: {
+        text: 'See [the card](/images/projects/saldofone-dashboard-preview-card.webp).',
+      },
+    }),
+  };
+  await openEntry(page, 'projects', '04-saldofone');
+  await chooseRemoval(page);
+  await expect.poll(() => writes(github)).toEqual(opensPullRequest);
+  expect((github.writes[1].body as CommitInput).fileChanges.deletions).toEqual([
+    { path: 'content/projects/04-saldofone.json' },
+  ]);
+});
+
+test('ignora um PR de fork com nome de remoção', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  github.checks = 'green';
+  github.copy = false;
+  // Anyone can open a pull request from a fork, with any branch name and any
+  // change in it. The card must not offer to publish it.
+  github.pulls.push({
+    number: 32,
+    title: 'chore(conteúdo): remove "99-exemplo-desativado" de Projeto',
+    body: '',
+    branch: 'cms-remove/projects/99-exemplo-desativado',
+    head: 'fork1',
+    labels: [],
+    files: [],
+    state: 'open',
+    fork: true,
+  });
+  await page.goto('/admin#/workflow');
+  const card = statusCard(page);
+  await expect(card.locator('.pr-status__toggle')).toHaveText(
+    'PRs abertos · 1',
+  );
+  await expect(card.locator('.pr-status__pr')).toHaveCount(1);
+  await expect(
+    card.getByRole('button', { name: 'Publicar remoção' }),
+  ).toHaveCount(0);
+
+  // Nor does it count as the entry's removal: asking for one opens the
+  // panel's own pull request.
+  await openEntry(page, 'projects', '99-exemplo-desativado');
+  await chooseRemoval(page);
+  await expect(card.locator('.pr-status__toggle')).toHaveText(
+    'Remoção · PR #33 · tudo verde',
+  );
+  expect(writes(github)).toEqual(opensPullRequest);
 });

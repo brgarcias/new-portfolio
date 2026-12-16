@@ -554,6 +554,20 @@ test('abre e recolhe as experiências profissionais', async ({ page }) => {
   ).toHaveCount(0);
 });
 
+test('não mostra os itens desativados', async ({ page }) => {
+  // The test content has an experience and a project that the panel took off
+  // the site. The experience says so only in English and denies it in
+  // Portuguese, as a file edited by hand could: the default language decides.
+  for (const path of ['/', '/pt', '/es']) {
+    await page.goto(path);
+    await expect(page.locator('#experience .xp-item')).toHaveCount(8);
+    await expect(page.locator('#projects .project-card')).toHaveCount(5);
+    await expect(page.getByText('Exemplo desativado')).toHaveCount(0);
+    // Its tag would reach the ribbon of technologies too.
+    await expect(page.getByText('HiddenTech')).toHaveCount(0);
+  }
+});
+
 test('mostra a formação em computação, sem o histórico escolar', async ({
   page,
 }) => {

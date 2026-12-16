@@ -1,0 +1,55 @@
+{
+  "en": {
+    "company": "Exemplo desativado",
+    "title": "Item de teste",
+    "start": "2016-01",
+    "end": "2016-06",
+    "icon": "code",
+    "stack": "HiddenTech",
+    "details": [
+      {
+        "heading": "",
+        "items": [
+          "This entry only exists in the test content: it is hidden and stays off the site."
+        ]
+      }
+    ],
+    "earlier": false,
+    "hidden": true
+  },
+  "pt": {
+    "company": "Exemplo desativado",
+    "title": "Item de teste",
+    "start": "2016-01",
+    "end": "2016-06",
+    "icon": "code",
+    "stack": "HiddenTech",
+    "details": [
+      {
+        "heading": "",
+        "items": [
+          "Este item só existe no conteúdo dos testes: está desativado e fica fora do site."
+        ]
+      }
+    ],
+    "earlier": false,
+    "hidden": false
+  },
+  "es": {
+    "company": "Exemplo desativado",
+    "title": "Item de teste",
+    "start": "2016-01",
+    "end": "2016-06",
+    "icon": "code",
+    "stack": "HiddenTech",
+    "details": [
+      {
+        "heading": "",
+        "items": [
+          "Este elemento solo existe en el contenido de las pruebas: está desactivado y queda fuera del sitio."
+        ]
+      }
+    ],
+    "earlier": false
+  }
+}

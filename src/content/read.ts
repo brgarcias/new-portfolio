@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 // I18N
 import { defaultLocale, type Locale } from '@/src/i18n/config';
+// CONTENT
+import type { ListEntry } from './types';
 
 // The tests build with a fixed copy, in tests/fixtures/content, so edits
 // made in the panel do not change what they check (TEST_CONTENT=1). Both
@@ -40,22 +42,26 @@ function merge(base: unknown, translated: unknown): unknown {
   return translated;
 }
 
-function readLocalized<T>(file: string, locale: Locale): T {
-  const data = JSON.parse(fs.readFileSync(file, 'utf8')) as Localized<T>;
-  return merge(data[defaultLocale], data[locale]) as T;
-}
+const readFile = <T>(file: string) =>
+  JSON.parse(fs.readFileSync(file, 'utf8')) as Localized<T>;
+
+const localize = <T>(data: Localized<T>, locale: Locale) =>
+  merge(data[defaultLocale], data[locale]) as T;
 
 // One of the files in content/site, such as the texts of the top.
 export function readSingleton<T>(name: string, locale: Locale): T {
-  return readLocalized<T>(
-    path.join(contentDir, 'site', `${name}.json`),
+  return localize(
+    readFile<T>(path.join(contentDir, 'site', `${name}.json`)),
     locale,
   );
 }
 
 // Every entry of a folder in content/, such as the experiences, with the
-// file name as its slug.
-export function readCollection<T>(
+// file name as its slug. An entry the panel took off the site is left out
+// here, before anything reads its texts or its images. `hidden` is the same
+// in every language, so the default one decides, even in a file edited by
+// hand that says otherwise in a translation.
+export function readCollection<T extends ListEntry>(
   name: string,
   locale: Locale,
 ): (T & { slug: string })[] {
@@ -64,8 +70,10 @@ export function readCollection<T>(
     .readdirSync(folder)
     .filter((file) => file.endsWith('.json'))
     .sort()
-    .map((file) => ({
-      ...readLocalized<T>(path.join(folder, file), locale),
+    .map((file) => ({ file, data: readFile<T>(path.join(folder, file)) }))
+    .filter(({ data }) => !data[defaultLocale].hidden)
+    .map(({ file, data }) => ({
+      ...localize(data, locale),
       slug: file.replace(/\.json$/, ''),
     }));
 }

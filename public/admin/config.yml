@@ -36,6 +36,9 @@ i18n:
   locales: [en, pt, es]
   default_locale: en
 
+# In the lists, "Desativado" (hidden) keeps an entry here and takes it off the
+# site: the panel's "Despublicar" turns it on, and the entry's own switch
+# turns it off again. The list marks those entries and can show only them.
 collections:
   - name: site
     label: Textos do site
@@ -259,8 +262,10 @@ collections:
     create: true
     i18n: true
     slug: '{{fields.start}}-{{fields.company}}'
-    summary: '{{company}} — {{title}} ({{start}})'
+    summary: "{{hidden | ternary('(desativado) ', '')}}{{company}} — {{title}} ({{start}})"
     sortable_fields: ['start', 'company']
+    view_filters:
+      - { label: Desativados, field: hidden, pattern: true }
     fields:
       - { name: company, label: Empresa, widget: string, i18n: duplicate }
       - { name: title, label: Cargo, widget: string, i18n: true, hint: 'O trecho entre parênteses não aparece no topo do site.' }
@@ -285,6 +290,7 @@ collections:
         fields:
           - { name: heading, label: Título do grupo, widget: string, required: false }
           - { name: items, label: Itens, widget: list, field: { name: item, label: Item, widget: text } }
+      - { name: hidden, label: Desativado, widget: boolean, default: false, required: false, i18n: duplicate, hint: 'Fica salvo aqui no painel, mas não aparece no site.' }
 
   - name: education
     label: Formação
@@ -295,13 +301,16 @@ collections:
     create: true
     i18n: true
     slug: '{{fields.order}}-{{fields.label}}'
-    summary: '{{order}}. {{label}}'
+    summary: "{{hidden | ternary('(desativado) ', '')}}{{order}}. {{label}}"
     sortable_fields: ['order']
+    view_filters:
+      - { label: Desativados, field: hidden, pattern: true }
     fields:
       - { name: order, label: Ordem, widget: number, value_type: int, i18n: duplicate }
       - { name: label, label: Etapa, widget: string, i18n: true }
       - { name: title, label: Escola ou título, widget: string, i18n: true }
       - { name: text, label: Texto, widget: text, i18n: true }
+      - { name: hidden, label: Desativado, widget: boolean, default: false, required: false, i18n: duplicate, hint: 'Fica salvo aqui no painel, mas não aparece no site.' }
 
   - name: courses
     label: Cursos
@@ -312,8 +321,10 @@ collections:
     create: true
     i18n: true
     slug: '{{fields.order}}-{{fields.title}}'
-    summary: '{{order}}. {{title}}'
+    summary: "{{hidden | ternary('(desativado) ', '')}}{{order}}. {{title}}"
     sortable_fields: ['order']
+    view_filters:
+      - { label: Desativados, field: hidden, pattern: true }
     fields:
       - { name: order, label: Ordem, widget: number, value_type: int, i18n: duplicate }
       - { name: title, label: Nome na lista, widget: string, i18n: true }
@@ -329,6 +340,7 @@ collections:
         fields:
           - { name: title, label: Módulo, widget: string }
           - { name: description, label: Descrição, widget: text }
+      - { name: hidden, label: Desativado, widget: boolean, default: false, required: false, i18n: duplicate, hint: 'Fica salvo aqui no painel, mas não aparece no site.' }
 
   - name: projects
     label: Projetos
@@ -339,8 +351,10 @@ collections:
     create: true
     i18n: true
     slug: '{{fields.order}}-{{fields.title}}'
-    summary: '{{order}}. {{title}}'
+    summary: "{{hidden | ternary('(desativado) ', '')}}{{order}}. {{title}}"
     sortable_fields: ['order']
+    view_filters:
+      - { label: Desativados, field: hidden, pattern: true }
     media_folder: /public/images/projects
     public_folder: /images/projects
     fields:
@@ -363,6 +377,7 @@ collections:
       - { name: dialogSubtitle, label: Subtítulo dos detalhes, widget: string, i18n: true }
       - { name: description, label: Descrição, widget: text, i18n: true }
       - { name: link, label: Endereço do site, widget: string, i18n: duplicate, required: false, hint: 'Deixe vazio quando o site não estiver no ar: o botão some.' }
+      - { name: hidden, label: Desativado, widget: boolean, default: false, required: false, i18n: duplicate, hint: 'Fica salvo aqui no painel, mas não aparece no site.' }
 
   - name: cases
     label: Estudos de caso
@@ -373,8 +388,10 @@ collections:
     create: true
     i18n: true
     slug: '{{fields.order}}-{{fields.title}}'
-    summary: '{{order}}. {{title}}'
+    summary: "{{hidden | ternary('(desativado) ', '')}}{{order}}. {{title}}"
     sortable_fields: ['order']
+    view_filters:
+      - { label: Desativados, field: hidden, pattern: true }
     description: 'Os estudos de caso abrem a seção de projetos. O primeiro, pela ordem, é o destaque, com a tela e o diagrama animado; os quatro seguintes aparecem logo, e os outros num botão abaixo deles. Use só fatos que você pode mostrar; uma parte vazia (imagem, decisões, resultado, aprendizado, link) não aparece.'
     media_folder: /public/images/projects
     public_folder: /images/projects
@@ -411,6 +428,7 @@ collections:
           - { name: detail, label: Detalhe, widget: string, required: false }
       - { name: image, label: Tela do sistema, widget: image, i18n: duplicate, required: false, hint: 'Uma captura real, em WebP. Aparece no destaque e no estudo.' }
       - { name: link, label: Link do site, widget: string, i18n: duplicate, required: false }
+      - { name: hidden, label: Desativado, widget: boolean, default: false, required: false, i18n: duplicate, hint: 'Fica salvo aqui no painel, mas não aparece no site.' }
 
   - name: initiatives
     label: Fotos de Contribuições
@@ -421,8 +439,10 @@ collections:
     create: true
     i18n: true
     slug: '{{fields.order}}-{{fields.label}}'
-    summary: '{{order}}. {{title}}'
+    summary: "{{hidden | ternary('(desativado) ', '')}}{{order}}. {{title}}"
     sortable_fields: ['order']
+    view_filters:
+      - { label: Desativados, field: hidden, pattern: true }
     media_folder: /public/images/contributing
     public_folder: /images/contributing
     fields:
@@ -433,3 +453,4 @@ collections:
       - { name: alt, label: Descrição da foto para leitores de tela, widget: string, i18n: true }
       - { name: image, label: Foto, widget: image, i18n: duplicate, hint: 'WebP com qualidade 82 e lado menor de 1200 px, sem localização nos metadados.' }
       - { name: thumb, label: Miniatura, widget: image, i18n: duplicate, required: false, hint: 'Opcional: uma cópia com 600 × 800 px para a grade. Sem ela, a grade usa a foto.' }
+      - { name: hidden, label: Desativado, widget: boolean, default: false, required: false, i18n: duplicate, hint: 'Fica salvo aqui no painel, mas não aparece no site.' }
