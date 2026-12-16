@@ -1,0 +1,41 @@
+{
+  "en": {
+    "order": 99,
+    "eyebrow": "Test content",
+    "title": "Exemplo desativado",
+    "device": "iphone",
+    "preview": "/images/projects/exemplo-desativado-preview.webp",
+    "image": "/images/projects/exemplo-desativado.webp",
+    "dialogTitle": "Exemplo desativado",
+    "dialogSubtitle": "Test content",
+    "description": "This entry only exists in the test content: it is hidden and stays off the site.",
+    "link": "",
+    "hidden": true
+  },
+  "pt": {
+    "order": 99,
+    "eyebrow": "Conteúdo de teste",
+    "title": "Exemplo desativado",
+    "device": "iphone",
+    "preview": "/images/projects/exemplo-desativado-preview.webp",
+    "image": "/images/projects/exemplo-desativado.webp",
+    "dialogTitle": "Exemplo desativado",
+    "dialogSubtitle": "Conteúdo de teste",
+    "description": "Este item só existe no conteúdo dos testes: está desativado e fica fora do site.",
+    "link": "",
+    "hidden": true
+  },
+  "es": {
+    "order": 99,
+    "eyebrow": "Contenido de prueba",
+    "title": "Exemplo desativado",
+    "device": "iphone",
+    "preview": "/images/projects/exemplo-desativado-preview.webp",
+    "image": "/images/projects/exemplo-desativado.webp",
+    "dialogTitle": "Exemplo desativado",
+    "dialogSubtitle": "Contenido de prueba",
+    "description": "Este elemento solo existe en el contenido de las pruebas: está desactivado y queda fuera del sitio.",
+    "link": "",
+    "hidden": true
+  }
+}
