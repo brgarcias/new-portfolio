@@ -465,6 +465,20 @@ async function chooseRemoval(page: Page) {
   await page.getByRole('button', { name: 'Excluir entrada publicada' }).click();
 }
 
+// Asks for the removal of the test content's hidden project, which opens
+// the pull request #32, and waits for the card to show it.
+async function askRemoval(page: Page) {
+  const github = await fakeGitHub(page);
+  github.copy = false;
+  await openEntry(page, 'projects', '99-exemplo-desativado');
+  await chooseRemoval(page);
+  await expect(statusCard(page).locator('.pr-status__toggle')).toHaveText(
+    'Remoção · PR #32 · checks rodando',
+  );
+  return github;
+}
+
+const removalRef = `${repo}/git/refs/heads/cms-remove/projects/99-exemplo-desativado`;
 const trocafone = 'content/experiences/2021-03-trocafone.json';
 const unpublishQuestion =
   'Despublicar este item? O painel abre um PR que o marca como desativado. Depois de publicado, ele sai do site e continua salvo aqui no painel.';
@@ -472,6 +486,10 @@ const unsavedWarning =
   ' As alterações que você não salvou neste formulário serão perdidas.';
 const removalQuestion =
   'Remover este item de vez? O painel abre um PR que apaga o arquivo do item e as imagens que só ele usa. Depois de publicado, só o histórico do Git guarda uma cópia.';
+const publishRemovalQuestion =
+  'Publicar a remoção agora? O item sai do site e do painel.';
+const cancelRemovalQuestion =
+  'Cancelar a remoção? O PR é fechado e o item fica como está.';
 // What opening a pull request for an entry writes: nothing on main.
 const opensPullRequest = [
   `POST ${repo}/git/refs`,
@@ -961,4 +979,156 @@ test('desfaz a branch quando o GitHub falha ao abrir a remoção', async ({
     ...opensPullRequest,
     `DELETE ${repo}/git/refs/heads/cms-remove/projects/04-saldofone`,
   ]);
+});
+
+test('só publica a remoção com tudo verde', async ({ page }) => {
+  const github = await askRemoval(page);
+  const card = statusCard(page);
+  const toggle = card.locator('.pr-status__toggle');
+  const publish = card.getByRole('button', { name: 'Publicar remoção' });
+  await expect(card.locator('.pr-status__summary')).toHaveText(
+    '2 de 3 checks prontos. “Publicar remoção” libera quando tudo ficar verde.',
+  );
+  await expect(card.getByRole('listitem')).toHaveText([
+    /Deploy Preview\s*passou/,
+    /Pages changed\s*ignorado/,
+    /quality\s*rodando/,
+  ]);
+
+  // The button looks blocked, and a click on it only says why. Playwright
+  // takes aria-disabled for a button that cannot be clicked, so it is forced.
+  await expect(publish).toHaveAttribute('aria-disabled', 'true');
+  await publish.click({ force: true });
+  await expect(card).toContainText(
+    'os checks do PR #32 ainda estão rodando. Publique quando tudo ficar verde.',
+  );
+  expect(writes(github)).toEqual(opensPullRequest);
+
+  // The card may be out of date: publishing asks GitHub again.
+  github.checks = 'green';
+  await refreshCard(page);
+  await expect(toggle).toHaveText('Remoção · PR #32 · tudo verde');
+  await expect(card.locator('.pr-status__summary')).toHaveText(
+    'Tudo verde: pode publicar a remoção.',
+  );
+  await expect(publish).toHaveAttribute('aria-disabled', 'false');
+  github.checks = 'pending';
+  await publish.click();
+  await expect(toggle).toHaveText('Remoção · PR #32 · checks rodando');
+  await expect(card).toContainText('os checks do PR #32 ainda estão rodando');
+  expect(writes(github)).toEqual(opensPullRequest);
+  expect(dialogs.seen).toEqual([removalQuestion]);
+
+  github.checks = 'green';
+  await refreshCard(page);
+  await expect(toggle).toHaveText('Remoção · PR #32 · tudo verde');
+  await publish.click();
+  // The panel goes back to the list and reads GitHub again.
+  await expect(page).toHaveURL(/#\/collections\/projects$/);
+  await expect(page.getByText('Malka RH').first()).toBeVisible();
+  await expect(card).toBeHidden();
+  expect(dialogs.seen).toEqual([removalQuestion, publishRemovalQuestion]);
+  // GitHub squash-merges the pull request and signs that commit.
+  expect(writes(github)).toEqual([
+    ...opensPullRequest,
+    `PUT ${repo}/pulls/32/merge`,
+    `DELETE ${removalRef}`,
+  ]);
+  expect(github.writes[3].body).toMatchObject({
+    merge_method: 'squash',
+    sha: 'head2',
+  });
+});
+
+test('não publica a remoção quando o GitHub recusa o merge', async ({
+  page,
+}) => {
+  const github = await askRemoval(page);
+  github.checks = 'green';
+  github.refuseMerge = true;
+  await refreshCard(page);
+  const card = statusCard(page);
+  await expect(card.locator('.pr-status__toggle')).toHaveText(
+    'Remoção · PR #32 · tudo verde',
+  );
+  await card.getByRole('button', { name: 'Publicar remoção' }).click();
+  // Decap would commit the removal to main instead.
+  await expect(card).toContainText(
+    'Não consegui publicar a remoção: o GitHub não aceitou o merge do PR #32. Confira os checks e tente de novo.',
+  );
+  expect(writes(github)).toEqual([
+    ...opensPullRequest,
+    `PUT ${repo}/pulls/32/merge`,
+  ]);
+});
+
+test('cancela a remoção', async ({ page }) => {
+  const github = await askRemoval(page);
+  const card = statusCard(page);
+  await card.getByRole('button', { name: 'Cancelar remoção' }).click();
+  await expect(card).toBeHidden();
+  expect(dialogs.seen).toEqual([removalQuestion, cancelRemovalQuestion]);
+  expect(writes(github)).toEqual([
+    ...opensPullRequest,
+    `PATCH ${repo}/pulls/32`,
+    `DELETE ${removalRef}`,
+  ]);
+  expect(github.writes[3].body).toEqual({ state: 'closed' });
+  // The entry is as it was, and its removal can be asked again.
+  await chooseRemoval(page);
+  await expect(card.locator('.pr-status__toggle')).toHaveText(
+    'Remoção · PR #33 · checks rodando',
+  );
+});
+
+test('diz o que fazer quando a remoção entra em conflito', async ({ page }) => {
+  const github = await askRemoval(page);
+  github.conflict = true;
+  await refreshCard(page);
+  const card = statusCard(page);
+  await expect(card.locator('.pr-status__toggle')).toHaveText(
+    'Remoção · PR #32 · com conflito',
+  );
+  await expect(card.locator('.pr-status__summary')).toHaveText(
+    'Este PR tem conflitos com a main: o item mudou depois do pedido. Cancele a remoção e peça de novo.',
+  );
+  const publish = card.getByRole('button', { name: 'Publicar remoção' });
+  await expect(publish).toHaveAttribute('aria-disabled', 'true');
+  await publish.click({ force: true });
+  await expect(card).toContainText(
+    'o PR #32 tem conflitos com a main. Cancele a remoção e peça de novo.',
+  );
+  expect(writes(github)).toEqual(opensPullRequest);
+});
+
+test('mostra as remoções no fluxo de trabalho, sem travar o Publicar dos outros itens', async ({
+  page,
+}) => {
+  const github = await askRemoval(page);
+  // The About text is ready, and the removal still waits for its checks.
+  github.checks = 'green';
+  github.pulls[0].checks = 'pending';
+  await page.goto('/admin#/workflow');
+  const card = statusCard(page);
+  await expect(card.locator('.pr-status__toggle')).toHaveText(
+    'PRs abertos · 2',
+  );
+  const removal = card.locator('.pr-status__pr', { hasText: 'Remoção' });
+  await expect(
+    removal.getByRole('link', {
+      name: '#32 Remove "99-exemplo-desativado" de Projeto',
+    }),
+  ).toHaveAttribute(
+    'href',
+    'https://github.com/brgarcias/new-portfolio/pull/32',
+  );
+  await expect(
+    removal.getByRole('button', { name: 'Publicar remoção' }),
+  ).toHaveAttribute('aria-disabled', 'true');
+  await expect(
+    removal.getByRole('button', { name: 'Cancelar remoção' }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Publicar alterações' }),
+  ).toHaveCSS('opacity', '1');
 });

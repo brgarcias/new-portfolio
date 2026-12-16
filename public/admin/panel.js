@@ -18,7 +18,8 @@
 // site leaves it out. The second opens a pull request that deletes the
 // entry's file and the images only it uses, on a branch of its own
 // (cms-remove/...) and without Decap's label: Decap takes every open cms/
-// pull request for an entry of the workflow.
+// pull request for an entry of the workflow. The card shows that pull request
+// too, and publishes or cancels it, as Decap has no place for it.
 (() => {
   // Decap starts by itself as soon as it loads, unless this flag is set.
   window.CMS_MANUAL_INIT = true;
@@ -218,6 +219,11 @@
     'Remover este item de vez? O painel abre um PR que apaga o arquivo do ' +
     'item e as imagens que só ele usa. Depois de publicado, só o histórico ' +
     'do Git guarda uma cópia.';
+
+  const publishRemovalQuestion =
+    'Publicar a remoção agora? O item sai do site e do painel.';
+  const cancelRemovalQuestion =
+    'Cancelar a remoção? O PR é fechado e o item fica como está.';
 
   // The branches of the pull requests that remove an entry.
   const removalPrefix = 'cms-remove/';
@@ -448,20 +454,27 @@
   // One action at a time: a second click while the first works is ignored.
   let working = false;
 
-  async function act(name) {
-    const entry = currentEntry();
-    if (working || !entry) return;
+  // Runs a task of the panel's and says why when it fails. A task answers
+  // true when the page is loading again.
+  async function perform(failure, task) {
+    if (working) return;
     working = true;
     clearNotice();
     let leaving = false;
     try {
-      leaving = await actions[name].run(github, entry);
+      leaving = await task();
     } catch (error) {
-      showNotice(`${actions[name].failure}: ${error.message}`, 'error');
+      showNotice(`${failure}: ${error.message}`, 'error');
     }
     if (leaving) return;
     working = false;
     if (flash?.tone === 'busy') clearNotice();
+  }
+
+  function act(name) {
+    const entry = currentEntry();
+    if (!entry) return;
+    perform(actions[name].failure, () => actions[name].run(github, entry));
   }
 
   // The action a click or a key asks for, on one of Decap's controls.
@@ -639,6 +652,26 @@
       : `o check ${names} falhou`;
   }
 
+  // Why a pull request cannot be published yet. Nothing, when it can.
+  function whyNot(pullRequest) {
+    const { checks, kind, number, state } = pullRequest;
+    if (state === 'green') return '';
+    const running = checks.some((check) => check.state === 'pending');
+    const reasons = {
+      pending:
+        running || !checks.length
+          ? `os checks do PR #${number} ainda estão rodando. Publique quando tudo ficar verde.`
+          : `o GitHub ainda não liberou o merge do PR #${number}. Tente de novo em instantes.`,
+      failure: `${failureText(pullRequest)} no PR #${number}. Veja o motivo no GitHub.`,
+      behind: `o PR #${number} está atrás da main. Atualize pelo quadro de status do GitHub e espere os checks.`,
+      conflict:
+        kind === 'removal'
+          ? `o PR #${number} tem conflitos com a main. Cancele a remoção e peça de novo.`
+          : `o PR #${number} tem conflitos com a main. Resolva no GitHub.`,
+    };
+    return reasons[state];
+  }
+
   async function guardPublish({ entry }) {
     if (!github) return;
     const branch = `cms/${github.generateContentKey(entry.get('collection'), entry.get('slug'))}`;
@@ -651,21 +684,54 @@
       );
     }
     if (!pullRequest) throw notice('não encontrei o PR deste item no GitHub.');
-    const { checks, number, state } = pullRequest;
-    const running = checks.some((check) => check.state === 'pending');
-    const reasons = {
-      pending:
-        running || !checks.length
-          ? `os checks do PR #${number} ainda estão rodando. Publique quando tudo ficar verde.`
-          : `o GitHub ainda não liberou o merge do PR #${number}. Tente de novo em instantes.`,
-      failure: `${failureText(pullRequest)} no PR #${number}. Veja o motivo no GitHub.`,
-      behind: `o PR #${number} está atrás da main. Atualize pelo quadro de status do GitHub e espere os checks.`,
-      conflict: `o PR #${number} tem conflitos com a main. Resolva no GitHub.`,
-    };
-    if (state !== 'green') {
+    const reason = whyNot(pullRequest);
+    if (reason) {
       refresh();
-      throw notice(reasons[state]);
+      throw notice(reason);
     }
+  }
+
+  // Publishes a removal: the same merge as "Publicar", which Decap cannot do
+  // for a pull request that is not an entry of its workflow.
+  async function publishRemoval(shown) {
+    // The card may be out of date, so GitHub answers again first.
+    const pullRequests = await readView(github, view);
+    render(pullRequests);
+    schedule(pendingRefresh);
+    const pullRequest = pullRequests.find(
+      ({ number }) => number === shown.number,
+    );
+    if (!pullRequest) throw new Error('não encontrei o PR no GitHub.');
+    const reason = whyNot(pullRequest);
+    if (reason) {
+      showNotice(`Ainda não dá para publicar: ${reason}`, 'info');
+      return false;
+    }
+    if (!window.confirm(publishRemovalQuestion)) return false;
+    showNotice('Publicando a remoção…', 'busy');
+    // A merge GitHub refuses stops there: forceMergePR is a notice here.
+    await github.mergePR({
+      number: pullRequest.number,
+      head: { sha: pullRequest.head },
+    });
+    await github.deleteBranch(pullRequest.branch).catch(() => {});
+    // Decap still lists the entry: the page loads again, on the list when it
+    // was on the entry that is gone.
+    if (view.branch) {
+      const [list] = pullRequest.branch.slice(removalPrefix.length).split('/');
+      location.hash = `#/collections/${list}`;
+    }
+    location.reload();
+    return true;
+  }
+
+  async function cancelRemoval(pullRequest) {
+    if (!window.confirm(cancelRemovalQuestion)) return false;
+    showNotice('Cancelando a remoção…', 'busy');
+    await github.closePR(pullRequest.number);
+    await github.deleteBranch(pullRequest.branch).catch(() => {});
+    refresh();
+    return false;
   }
 
   // The card
@@ -689,11 +755,14 @@
 
   function summary(pullRequest) {
     const { checks, state } = pullRequest;
+    const removal = pullRequest.kind === 'removal';
     const done = checks.filter((check) => check.state !== 'pending').length;
-    const wait = '“Publicar” libera quando tudo ficar verde.';
+    const wait = `“${removal ? 'Publicar remoção' : 'Publicar'}” libera quando tudo ficar verde.`;
     switch (state) {
       case 'green':
-        return 'Tudo verde: pode publicar.';
+        return removal
+          ? 'Tudo verde: pode publicar a remoção.'
+          : 'Tudo verde: pode publicar.';
       case 'failure': {
         const text = failureText(pullRequest);
         return `${text.charAt(0).toUpperCase()}${text.slice(1)}. Veja o motivo no GitHub.`;
@@ -701,7 +770,9 @@
       case 'behind':
         return 'A main mudou depois deste PR. Atualize para os checks rodarem de novo.';
       case 'conflict':
-        return 'Este PR tem conflitos com a main. Resolva no GitHub.';
+        return removal
+          ? 'Este PR tem conflitos com a main: o item mudou depois do pedido. Cancele a remoção e peça de novo.'
+          : 'Este PR tem conflitos com a main. Resolva no GitHub.';
       default:
         if (!checks.length) return `Esperando os checks começarem. ${wait}`;
         if (done === checks.length)
@@ -754,9 +825,25 @@
     const route = currentRoute();
     const entry = /^\/collections\/([^/]+)\/entries\/(.+)$/.exec(route);
     if (entry) {
-      return { branch: `cms/${github.generateContentKey(entry[1], entry[2])}` };
+      const listed = currentEntry();
+      return {
+        branch: `cms/${github.generateContentKey(entry[1], entry[2])}`,
+        // Only an entry of a list can have a removal waiting.
+        removal: listed ? removalBranch(listed) : null,
+      };
     }
     return /^\/workflow(\/|$)/.test(route) ? { branch: null } : null;
+  }
+
+  // The pull requests of a page: the two an entry can have, or every one of
+  // the panel's on the workflow page.
+  async function readView(api, { branch, removal }) {
+    if (!branch) return readPullRequests(api, null);
+    const heads = [branch, removal].filter(Boolean);
+    const found = await Promise.all(
+      heads.map((head) => readPullRequests(api, head)),
+    );
+    return found.flat();
   }
 
   function hide() {
@@ -835,19 +922,55 @@
     }
   }
 
-  function pullRequestBlock(pullRequest) {
-    const single = Boolean(view.branch);
+  // The buttons of a removal. "Publicar remoção" looks blocked until the pull
+  // request is green, and a click on it then only says why.
+  function removalButtons(pullRequest) {
+    return [
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'pr-status__publish',
+          'aria-disabled': String(pullRequest.state !== 'green'),
+          onclick: () =>
+            perform('Não consegui publicar a remoção', () =>
+              publishRemoval(pullRequest),
+            ),
+        },
+        'Publicar remoção',
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'pr-status__cancel',
+          onclick: () =>
+            perform('Não consegui cancelar a remoção', () =>
+              cancelRemoval(pullRequest),
+            ),
+        },
+        'Cancelar remoção',
+      ),
+    ];
+  }
+
+  // An entry's page shows the checks of its pull requests, and several pull
+  // requests on a page are told apart by their names.
+  function pullRequestBlock(pullRequest, named) {
+    const detailed = Boolean(view.branch);
+    const removal = pullRequest.kind === 'removal';
     return h(
       'article',
       { class: 'pr-status__pr', 'data-state': pullRequest.state },
-      !single &&
+      named &&
         h(
           'h3',
           { class: 'pr-status__name' },
+          removal && h('span', { class: 'pr-status__kind' }, 'Remoção'),
           link(pullRequest.url, `#${pullRequest.number} ${pullRequest.title}`),
         ),
       h('p', { class: 'pr-status__summary' }, summary(pullRequest)),
-      single &&
+      detailed &&
         h(
           'ul',
           { class: 'pr-status__checks' },
@@ -864,7 +987,10 @@
       h(
         'p',
         { class: 'pr-status__actions' },
-        single && link(pullRequest.url, `Abrir o PR #${pullRequest.number}`),
+        removal && removalButtons(pullRequest),
+        detailed &&
+          !named &&
+          link(pullRequest.url, `Abrir o PR #${pullRequest.number}`),
         pullRequest.preview && link(pullRequest.preview, 'Ver a prévia'),
         pullRequest.state === 'behind' &&
           h(
@@ -881,6 +1007,13 @@
 
   function render(pullRequests, failure) {
     last = { pullRequests, failure };
+    // A notice is about the pull requests it was shown with: when they
+    // change, it has been answered. Work in progress ends by itself.
+    if (flash && flash.tone !== 'busy') {
+      const about = JSON.stringify(pullRequests);
+      flash.about ??= about;
+      if (flash.about !== about) flash = null;
+    }
     const key = JSON.stringify([
       view,
       pullRequests,
@@ -912,10 +1045,13 @@
     } else if (!pullRequests.length) {
       title = flash.tone === 'busy' ? 'Aguarde…' : 'Aviso do painel';
       dot = noticeStates[flash.tone];
-    } else if (view.branch) {
-      title = `PR #${pullRequests[0].number} · ${stateLabels[worst]}`;
-      announcement = `PR #${pullRequests[0].number}: ${stateLabels[worst]}`;
+    } else if (view.branch && pullRequests.length === 1) {
+      const [{ kind, number }] = pullRequests;
+      const removal = kind === 'removal' ? 'Remoção' : '';
+      title = `${removal && `${removal} · `}PR #${number} · ${stateLabels[worst]}`;
+      announcement = `${removal && `${removal}, `}PR #${number}: ${stateLabels[worst]}`;
     }
+    const named = !view.branch || pullRequests.length > 1;
     // A notice that is not work in progress interrupts, as an alert.
     if (flash?.tone === 'busy') announcement = flash.text;
     announcer.textContent = announcement;
@@ -969,7 +1105,9 @@
               h('button', { type: 'button', onclick: refresh }, 'Tentar de novo'),
             ),
           ]
-        : pullRequests.map(pullRequestBlock),
+        : pullRequests.map((pullRequest) =>
+            pullRequestBlock(pullRequest, named),
+          ),
     );
     card.replaceChildren(toggle, body);
     card.hidden = false;
@@ -986,7 +1124,7 @@
     if (!view || document.hidden) return;
     const id = ++request;
     try {
-      const pullRequests = await readPullRequests(github, view.branch);
+      const pullRequests = await readView(github, view);
       if (id !== request) return;
       render(pullRequests);
       schedule(

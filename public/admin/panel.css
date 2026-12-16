@@ -258,3 +258,33 @@
   border-left-color: #ff003b;
   color: #d60032;
 }
+
+/* A removal, among the pull requests of the workflow page. */
+.pr-status__kind {
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background-color: #fcefea;
+  color: #b3002a;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* Publishing a removal deletes, so it takes the red of Decap's own delete
+   buttons. It looks blocked until the pull request is green, and can still be
+   clicked, to say why. Cancelling is the quiet way out. */
+.pr-status__actions .pr-status__publish {
+  background-color: #d60032;
+}
+
+.pr-status__actions .pr-status__publish[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pr-status__actions .pr-status__cancel {
+  background: none;
+  box-shadow: inset 0 0 0 1px currentColor;
+  color: var(--pr-status-link);
+}
