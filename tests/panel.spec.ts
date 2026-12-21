@@ -485,6 +485,12 @@ async function chooseRemoval(page: Page) {
   await page.getByRole('button', { name: 'Excluir entrada publicada' }).click();
 }
 
+// Opens the résumé item, as published on main.
+async function openResume(page: Page) {
+  await page.goto('/admin#/collections/resume/entries/resume');
+  await expect(page.getByRole('button', { name: 'Publicado' })).toBeVisible();
+}
+
 // Asks for the removal of the test content's hidden project, which opens
 // the pull request #32, and waits for the card to show it.
 async function askRemoval(page: Page) {
@@ -1207,4 +1213,32 @@ test('ignora um PR de fork com nome de remoção', async ({ page }) => {
     'Remoção · PR #33 · tudo verde',
   );
   expect(writes(github)).toEqual(opensPullRequest);
+});
+
+test('mostra o currículo com um PDF por idioma', async ({ page }) => {
+  await fakeGitHub(page);
+  await page.goto('/admin#/collections/resume');
+  await expect(
+    page.getByRole('complementary').getByRole('link', { name: 'Currículo' }),
+  ).toBeVisible();
+  await openResume(page);
+  for (const [label, address] of [
+    ['Currículo em inglês', '/documents/cv/EN/Bruno_Garcia_Full_Stack.pdf'],
+    [
+      'Currículo em português',
+      '/documents/cv/PT/Bruno_Garcia_Full_Stack_PTBR.pdf',
+    ],
+    [
+      'Currículo em espanhol',
+      '/documents/cv/ES/Bruno_Garcia_Full_Stack_ES.pdf',
+    ],
+  ]) {
+    await expect(page.getByText(label, { exact: true })).toBeVisible();
+    await expect(page.getByText(address, { exact: true })).toBeVisible();
+  }
+  await expect(
+    page.getByRole('button', { name: 'Escolha um arquivo diferente' }),
+  ).toHaveCount(3);
+  // Only a file from the computer: no address typed by hand.
+  await expect(page.getByRole('button', { name: /URL/ })).toHaveCount(0);
 });

@@ -253,6 +253,29 @@ collections:
           - { name: contributing, label: Contribuições (Endor), widget: object, i18n: true, fields: *record }
           - { name: contact, label: Contato (Hoth), widget: object, i18n: true, fields: *record }
 
+  # The résumé of each language is a PDF in public/documents/cv/, at an
+  # address that never changes: the one this item's file has for it, which
+  # is the one the site offers. A PDF sent here takes the place of the
+  # language's, whatever its own name: on a save, panel.js puts it at that
+  # address and leaves this item's file out of the commit. Each field keeps
+  # what is sent in a folder of its own, which no branch has. So two files
+  # of the same name do not meet, nor a new file and the published one,
+  # which Decap would delete from main before replacing.
+  - name: resume
+    label: Currículo
+    description: 'Um PDF por idioma. O arquivo que você enviar entra no lugar do anterior, no mesmo endereço e com o mesmo nome no download.'
+    editor:
+      preview: false
+    files:
+      - name: resume
+        label: Currículo
+        file: content/site/resume.json
+        format: json
+        fields:
+          - { name: english, label: Currículo em inglês, widget: file, choose_url: false, media_folder: /public/documents/cv/EN/novo, public_folder: /documents/cv/EN/novo, hint: 'Um PDF. O nome do arquivo não importa.' }
+          - { name: portuguese, label: Currículo em português, widget: file, choose_url: false, media_folder: /public/documents/cv/PT/novo, public_folder: /documents/cv/PT/novo, hint: 'Um PDF. O nome do arquivo não importa.' }
+          - { name: spanish, label: Currículo em espanhol, widget: file, choose_url: false, media_folder: /public/documents/cv/ES/novo, public_folder: /documents/cv/ES/novo, hint: 'Um PDF. O nome do arquivo não importa.' }
+
   - name: experiences
     label: Experiências
     label_singular: Experiência
