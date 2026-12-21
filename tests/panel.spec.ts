@@ -1507,3 +1507,39 @@ test('avisa quando o arquivo escolhido saiu do formulário', async ({
   ).toBeVisible();
   expect(writes(github)).toEqual([]);
 });
+
+test('publica o currículo pelo fluxo de sempre', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  await openResume(page);
+  await sendFile(page, 1, 'cv.pdf', pdf('português'));
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByText('Entrada salva')).toBeVisible();
+  const toggle = statusCard(page).locator('.pr-status__toggle');
+  await expect(toggle).toHaveText('PR #32 · checks rodando');
+
+  // Ready to publish, and locked until the checks pass.
+  await page.getByRole('button', { name: 'Status: Rascunho' }).click();
+  await page.getByRole('menuitem', { name: 'Pronto' }).click();
+  await expect(
+    page.getByRole('button', { name: 'Status: Pronto' }),
+  ).toBeVisible();
+  const publish = page.getByRole('button', { name: 'Publicar', exact: true });
+  await expect(publish).toHaveCSS('opacity', '0.45');
+  github.checks = 'green';
+  await refreshCard(page);
+  await expect(toggle).toHaveText('PR #32 · tudo verde');
+  await expect(publish).toHaveCSS('opacity', '1');
+
+  const saved = writes(github).length;
+  await publish.click();
+  await page.getByText('Publicar agora').click();
+  await expect(page.getByText('Entrada publicada')).toBeVisible();
+  // The pull request, which has the PDF alone, is squash-merged.
+  expect(writes(github).slice(saved)).toEqual([
+    `PUT ${repo}/pulls/32/merge`,
+    `DELETE ${repo}/git/refs/heads/cms/resume/resume`,
+  ]);
+  expect(github.writes[saved].body).toMatchObject({ merge_method: 'squash' });
+  await expect(page.getByRole('button', { name: 'Publicado' })).toBeVisible();
+  await expect(statusCard(page)).toBeHidden();
+});
