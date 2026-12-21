@@ -964,6 +964,65 @@ test('mostra os estudos de caso e abre cada um num diálogo', async ({
   await expect(more).toBeInViewport();
 });
 
+test('abre o diálogo crescendo no computador e subindo no celular', async ({
+  page,
+  isMobile,
+}) => {
+  await page.goto('/');
+  await openSection(page, 'courses');
+  await expect(page.locator('#courses .course-list-wrap')).toHaveCSS(
+    'opacity',
+    '1',
+  );
+  // Where the dialog starts from: the transform it has as it is added to the
+  // page, before it moves. HeroUI moves the wrapper around the dialog.
+  await page.evaluate(() => {
+    new MutationObserver((changes) => {
+      for (const { addedNodes } of changes) {
+        for (const node of addedNodes) {
+          if (!(node instanceof HTMLElement)) continue;
+          const wrapper = node.matches('[data-slot="wrapper"]')
+            ? node
+            : node.querySelector('[data-slot="wrapper"]');
+          if (wrapper) {
+            document.body.dataset.dialogStart ??=
+              getComputedStyle(wrapper).transform;
+          }
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  await page.locator('#courses .course__button').first().click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  const start = await page.evaluate(() => {
+    const seen = document.body.dataset.dialogStart;
+    if (seen === undefined) return null;
+    const matrix = new DOMMatrixReadOnly(seen);
+    return { scale: matrix.a, y: matrix.m42 };
+  });
+  expect(start, 'the wrapper, as it was added to the page').not.toBeNull();
+  if (isMobile) {
+    // On a phone it slides up from below, at its own size.
+    expect(start!.scale).toBeCloseTo(1, 3);
+    expect(start!.y).toBeCloseTo(80, 0);
+  } else {
+    // On a wider screen it grows into place, from 96%.
+    expect(start!.scale).toBeCloseTo(0.96, 3);
+    expect(start!.y).toBeCloseTo(0, 1);
+  }
+  // And it comes to rest at its own size, in its place.
+  await expect
+    .poll(() =>
+      page.locator('[data-slot="wrapper"]').evaluate((wrapper) => {
+        const matrix = new DOMMatrixReadOnly(
+          getComputedStyle(wrapper).transform,
+        );
+        return matrix.a === 1 && matrix.m42 === 0;
+      }),
+    )
+    .toBe(true);
+});
+
 test('mostra os detalhes de um curso em um modal', async ({ page }) => {
   await page.goto('/');
   await openSection(page, 'courses');
