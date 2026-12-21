@@ -126,8 +126,10 @@ for (const { home, play, lang, resume } of languages) {
           block,
           opacity: getComputedStyle(block).opacity,
         }));
+      // A block that has not started is at 0, or at 0.001 from framer-motion
+      // 15 on.
       opacities
-        .find(({ opacity }) => opacity === '0')
+        .find(({ opacity }) => Number(opacity) < 0.01)
         ?.block.scrollIntoView({ block: 'center', behavior: 'instant' });
       return opacities.every(({ opacity }) => opacity === '1');
     });
