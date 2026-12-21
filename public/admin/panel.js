@@ -92,6 +92,73 @@
     });
   }
 
+  // The résumé
+  //
+  // The "Currículo" item holds no text. Each of its fields is the PDF of a
+  // language, and the value the field has on main is the address the site
+  // offers that PDF at, which never changes. A PDF sent from the form waits
+  // in the field's own folder, which no branch has, under the name it came
+  // with. A save puts it at the language's address instead and leaves the
+  // item's file out of the commit, so its pull request has PDFs alone.
+
+  // The collection and its only item, in config.yml.
+  const resumeName = 'resume';
+  // "%PDF-", how a PDF starts, in base64.
+  const pdfStart = 'JVBERi0';
+
+  const nothingChosen =
+    'não há um PDF novo para salvar. Escolha o arquivo em um dos campos.';
+
+  // The item's configuration, when the save is its own.
+  function resumeItem(options, dataFiles) {
+    if (options.collectionName !== resumeName) return undefined;
+    return config.collections
+      .find(({ name }) => name === resumeName)
+      ?.files?.find(({ name }) => name === dataFiles[0].slug);
+  }
+
+  // What a save of the résumé commits: the PDFs its pull request already
+  // has, and each PDF chosen in the form, at the address of its language.
+  async function resumeFiles(api, item, dataFiles, mediaFiles) {
+    const published = JSON.parse(
+      await api.readFile(item.file, null, { branch: api.branch }),
+    );
+    const form = JSON.parse(dataFiles[0].raw);
+    const sent = new Map(
+      mediaFiles.map((file) => [trimSlashes(file.path), file]),
+    );
+    const files = new Map();
+    let chosen = 0;
+    for (const field of item.fields) {
+      // An address of the site is a file under "public": what the field's
+      // folder has before the address of that folder.
+      const root = field.media_folder.slice(0, -field.public_folder.length);
+      const fileAt = (address) => trimSlashes(`${root}${address}`);
+      const address = published[field.name];
+      const path = fileAt(address);
+      if (sent.has(path)) files.set(path, sent.get(path));
+      const value = form[field.name];
+      if (value === address) continue;
+
+      const label = field.label.charAt(0).toLowerCase() + field.label.slice(1);
+      const file = sent.get(fileAt(value));
+      if (!file) {
+        throw notice(
+          `o arquivo do ${label} não está mais no formulário. ` +
+            'Escolha o PDF de novo.',
+        );
+      }
+      const contents = await file.toBase64();
+      if (!contents.startsWith(pdfStart)) {
+        throw notice(`o ${label} precisa ser um PDF.`);
+      }
+      files.set(path, { path, toBase64: async () => contents });
+      chosen += 1;
+    }
+    if (!chosen) throw notice(nothingChosen);
+    return [...files.values()];
+  }
+
   // Replaces Decap's editorialWorkflowGit: the same branch and pull request,
   // with a signed commit.
   async function persistEntry(api, dataFiles, mediaFiles, options) {
@@ -100,7 +167,10 @@
       dataFiles[0].slug,
     );
     const branch = `cms/${contentKey}`;
-    const files = [...mediaFiles, ...dataFiles];
+    const resume = resumeItem(options, dataFiles);
+    const files = resume
+      ? await resumeFiles(api, resume, dataFiles, mediaFiles)
+      : [...mediaFiles, ...dataFiles];
     const additions = await Promise.all(
       files.map(async (file) => ({
         path: trimSlashes(file.newPath ?? file.path),
