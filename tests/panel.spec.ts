@@ -439,6 +439,12 @@ async function fakeGitHub(page: Page) {
         })),
       });
     }
+    // Any other folder: empty, or missing as on GitHub when no branch has
+    // it, like the folders the résumé's fields keep what is sent in.
+    const listed = /\/git\/trees\/main:(.+)$/.exec(pathname);
+    if (listed && !existsSync(path.join(process.cwd(), listed[1]))) {
+      return json({ message: 'Not Found' }, 404);
+    }
     if (pathname.startsWith(`${repo}/git/trees/`)) return json({ tree: [] });
     const file = /\/git\/blobs\/(.+)$/.exec(pathname);
     if (file && blobs.has(file[1])) {
