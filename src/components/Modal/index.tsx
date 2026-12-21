@@ -14,7 +14,7 @@ import { spring } from '@/src/components/spring';
 
 // HeroUI's own motion, on springs like the iPhone's: on phones the dialog
 // slides up, and on wider screens it grows a little into place (the
-// --slide and --scale variables, from HeroUI and the base class below).
+// --slide and --scale variables, from HeroUI and the wrapper's class below).
 const motionProps = {
   variants: {
     enter: {
@@ -89,8 +89,13 @@ export default function ModalComponent({
       scrollBehavior="inside"
       motionProps={motionProps}
       // Keeps the height limit NextUI used before HeroUI changed it to 8rem,
-      // and has the dialog grow from 96% on wider screens.
-      classNames={{ base: 'max-h-[calc(100%_-_7.5rem)] sm:[--scale-exit:96%]' }}
+      // and has the dialog grow from 96% on wider screens. What HeroUI moves
+      // is the wrapper around the dialog, so the size it starts from is set
+      // there: on the dialog itself, the wrapper never saw it.
+      classNames={{
+        base: 'max-h-[calc(100%_-_7.5rem)]',
+        wrapper: 'sm:[--scale-exit:96%]',
+      }}
     >
       <ModalContent>
         {(onClose) => (
