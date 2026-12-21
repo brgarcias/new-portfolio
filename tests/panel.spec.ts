@@ -409,7 +409,12 @@ async function fakeGitHub(page: Page) {
         everyPull().find((each) => each.head === compared[1]) ?? aboutPull();
       return json({
         behind_by: github.behind ? 1 : 0,
-        files: pull.files.map((file) => ({ ...file, patch: '@@ -1 +1 @@' })),
+        // A file that is not text comes without a patch, as on GitHub.
+        files: pull.files.map((file) =>
+          file.filename.endsWith('.json')
+            ? { ...file, patch: '@@ -1 +1 @@' }
+            : file,
+        ),
       });
     }
     const folder = /\/git\/trees\/main:content\/(.+)$/.exec(pathname);
@@ -433,6 +438,12 @@ async function fakeGitHub(page: Page) {
           size: name.length,
         })),
       });
+    }
+    // Any other folder: empty, or missing as on GitHub when no branch has
+    // it, like the folders the résumé's fields keep what is sent in.
+    const listed = /\/git\/trees\/main:(.+)$/.exec(pathname);
+    if (listed && !existsSync(path.join(process.cwd(), listed[1]))) {
+      return json({ message: 'Not Found' }, 404);
     }
     if (pathname.startsWith(`${repo}/git/trees/`)) return json({ tree: [] });
     const file = /\/git\/blobs\/(.+)$/.exec(pathname);
@@ -484,6 +495,66 @@ async function chooseUnpublish(page: Page) {
 async function chooseRemoval(page: Page) {
   await page.getByRole('button', { name: 'Excluir entrada publicada' }).click();
 }
+
+// Opens the résumé item, as published on main.
+async function openResume(page: Page) {
+  await page.goto('/admin#/collections/resume/entries/resume');
+  await expect(page.getByRole('button', { name: 'Publicado' })).toBeVisible();
+}
+
+// A PDF of a few bytes.
+const pdf = (text: string) => Buffer.from(`%PDF-1.4\n% ${text}\n%%EOF\n`);
+
+// Sends a file from the computer in a field of the résumé (0 is English, 1
+// Portuguese and 2 Spanish) and chooses it. The picker opens with nothing
+// selected, and selects a file once it is sent.
+async function sendFile(
+  page: Page,
+  field: number,
+  name: string,
+  buffer: Buffer,
+) {
+  await page
+    .getByRole('button', { name: 'Escolha um arquivo diferente' })
+    .nth(field)
+    .click();
+  await page
+    .locator('input[type=file]')
+    .setInputFiles({ name, mimeType: 'application/pdf', buffer });
+  await page.getByRole('button', { name: 'Escolher selecionado' }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+}
+
+// The picker of a field of the résumé, open.
+async function openPicker(page: Page, field: number) {
+  await page
+    .getByRole('button', { name: 'Escolha um arquivo diferente' })
+    .nth(field)
+    .click();
+  const picker = page.getByRole('dialog');
+  await expect(picker).toBeVisible();
+  return picker;
+}
+
+const saveFailed = 'Falha ao persistir na entrada: ';
+
+// The commits the panel made, and what each one adds: path and text.
+const commits = (github: { writes: Write[] }) =>
+  github.writes
+    .filter((write) => write.path === 'createCommitOnBranch')
+    .map((write) => write.body as CommitInput);
+const added = (commit: CommitInput) =>
+  commit.fileChanges.additions
+    .map((file) => [file.path, Buffer.from(file.contents, 'base64').toString()])
+    .sort(([one], [other]) => one.localeCompare(other));
+
+// Where each language's résumé lives, whatever the name of the file sent.
+const resumes = {
+  english: 'public/documents/cv/EN/Bruno_Garcia_Full_Stack.pdf',
+  portuguese: 'public/documents/cv/PT/Bruno_Garcia_Full_Stack_PTBR.pdf',
+  spanish: 'public/documents/cv/ES/Bruno_Garcia_Full_Stack_ES.pdf',
+};
+const resumeTitle = 'chore(conteúdo): atualiza "resume" em Currículo';
 
 // Asks for the removal of the test content's hidden project, which opens
 // the pull request #32, and waits for the card to show it.
@@ -1207,4 +1278,268 @@ test('ignora um PR de fork com nome de remoção', async ({ page }) => {
     'Remoção · PR #33 · tudo verde',
   );
   expect(writes(github)).toEqual(opensPullRequest);
+});
+
+test('mostra o currículo com um PDF por idioma', async ({ page }) => {
+  await fakeGitHub(page);
+  await page.goto('/admin#/collections/resume');
+  await expect(
+    page.getByRole('complementary').getByRole('link', { name: 'Currículo' }),
+  ).toBeVisible();
+  await openResume(page);
+  for (const [label, address] of [
+    ['Currículo em inglês', '/documents/cv/EN/Bruno_Garcia_Full_Stack.pdf'],
+    [
+      'Currículo em português',
+      '/documents/cv/PT/Bruno_Garcia_Full_Stack_PTBR.pdf',
+    ],
+    [
+      'Currículo em espanhol',
+      '/documents/cv/ES/Bruno_Garcia_Full_Stack_ES.pdf',
+    ],
+  ]) {
+    await expect(page.getByText(label, { exact: true })).toBeVisible();
+    await expect(page.getByText(address, { exact: true })).toBeVisible();
+  }
+  await expect(
+    page.getByRole('button', { name: 'Escolha um arquivo diferente' }),
+  ).toHaveCount(3);
+  // Only a file from the computer: no address typed by hand.
+  await expect(page.getByRole('button', { name: /URL/ })).toHaveCount(0);
+});
+
+test('troca o currículo de um idioma num PR, no endereço de sempre', async ({
+  page,
+}) => {
+  const github = await fakeGitHub(page);
+  await openResume(page);
+  // A file that is not text, under a name Decap rewrites.
+  const sent = Buffer.concat([
+    pdf('EN novo'),
+    Buffer.from([0, 255, 128, 37, 200]),
+  ]);
+  await sendFile(page, 0, 'Meu CV (Final) Ação.PDF', sent);
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByText('Entrada salva')).toBeVisible();
+
+  // A branch, one signed commit, the pull request and Decap's label.
+  expect(writes(github)).toEqual([
+    ...opensPullRequest,
+    `PUT ${repo}/issues/32/labels`,
+  ]);
+  const [ref, commit, pull] = github.writes.map((write) => write.body);
+  expect(ref).toEqual({ ref: 'refs/heads/cms/resume/resume', sha: 'main1' });
+  expect(commit).toMatchObject({
+    branch: { branchName: 'cms/resume/resume' },
+    expectedHeadOid: 'main1',
+    message: { headline: resumeTitle },
+  });
+  expect(pull).toMatchObject({ title: resumeTitle, base: 'main' });
+
+  // The commit has the PDF alone, byte for byte, where the English résumé
+  // has always been: not the name it came with, nor the item's file.
+  const { additions, deletions } = (commit as CommitInput).fileChanges;
+  expect(deletions).toEqual([]);
+  expect(additions.map((file) => file.path)).toEqual([resumes.english]);
+  expect(Buffer.from(additions[0].contents, 'base64').equals(sent)).toBe(true);
+
+  // The item is in the workflow now, with the address it always had.
+  await expect(
+    page.getByRole('button', { name: 'Status: Rascunho' }),
+  ).toBeVisible();
+  await expect(
+    page.getByText('/documents/cv/EN/Bruno_Garcia_Full_Stack.pdf', {
+      exact: true,
+    }),
+  ).toBeVisible();
+});
+
+test('fica com o PDF escolhido quando o campo recebeu mais de um', async ({
+  page,
+}) => {
+  const github = await fakeGitHub(page);
+  await openResume(page);
+  await sendFile(page, 0, 'primeiro.pdf', pdf('o escolhido'));
+  // A second file goes up, which the picker selects, and the first is chosen
+  // again.
+  const picker = await openPicker(page, 0);
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'segundo.pdf',
+    mimeType: 'application/pdf',
+    buffer: pdf('o enviado por último'),
+  });
+  await expect(picker.getByText('segundo.pdf')).toBeVisible();
+  await expect(
+    picker.getByRole('button', { name: 'Escolher selecionado' }),
+  ).toBeEnabled();
+  await picker.getByText('primeiro.pdf').click();
+  await picker.getByRole('button', { name: 'Escolher selecionado' }).click();
+  await expect(picker).toBeHidden();
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByText('Entrada salva')).toBeVisible();
+
+  const [commit] = commits(github);
+  expect(added(commit)).toEqual([
+    [resumes.english, pdf('o escolhido').toString()],
+  ]);
+});
+
+test('mantém cada idioma no seu endereço quando os arquivos têm o mesmo nome', async ({
+  page,
+}) => {
+  const github = await fakeGitHub(page);
+  await openResume(page);
+  await sendFile(page, 0, 'cv.pdf', pdf('em inglês'));
+  await sendFile(page, 1, 'cv.pdf', pdf('em português'));
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByText('Entrada salva')).toBeVisible();
+
+  // Each field keeps what it receives apart: no file took the other's place.
+  expect(dialogs.seen).toEqual([]);
+  const [commit] = commits(github);
+  expect(commit.fileChanges.deletions).toEqual([]);
+  expect(added(commit)).toEqual([
+    [resumes.english, pdf('em inglês').toString()],
+    [resumes.portuguese, pdf('em português').toString()],
+  ]);
+});
+
+test('troca de novo no mesmo PR, sem perder o que ele já tem', async ({
+  page,
+}) => {
+  const github = await fakeGitHub(page);
+  await openResume(page);
+  await sendFile(page, 0, 'cv.pdf', pdf('inglês, primeira versão'));
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByText('Entrada salva')).toBeVisible();
+  const opened = writes(github).length;
+
+  // Another day: the item comes from its pull request. Portuguese goes in,
+  // and English again.
+  const inWorkflow = page.getByRole('button', { name: 'Status: Rascunho' });
+  await page.reload();
+  await expect(inWorkflow).toBeVisible();
+  await sendFile(page, 1, 'cv.pdf', pdf('português'));
+  await sendFile(page, 0, 'cv.pdf', pdf('inglês, segunda versão'));
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByText('Entrada salva')).toBeVisible();
+
+  // One more commit on the same branch, and nothing else.
+  expect(writes(github).slice(opened)).toEqual(['POST createCommitOnBranch']);
+  const second = commits(github)[1];
+  expect(second).toMatchObject({
+    branch: { branchName: 'cms/resume/resume' },
+    expectedHeadOid: 'head2',
+  });
+  expect(second.fileChanges.deletions).toEqual([]);
+  expect(added(second)).toEqual([
+    [resumes.english, pdf('inglês, segunda versão').toString()],
+    [resumes.portuguese, pdf('português').toString()],
+  ]);
+
+  // And Spanish alone, later: the other two stay in the pull request.
+  await page.reload();
+  await expect(inWorkflow).toBeVisible();
+  await sendFile(page, 2, 'cv.pdf', pdf('espanhol'));
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByText('Entrada salva')).toBeVisible();
+  const third = commits(github)[2];
+  expect(third.expectedHeadOid).toBe('head3');
+  expect(third.fileChanges.deletions).toEqual([]);
+  expect(added(third)).toEqual([
+    [resumes.english, pdf('inglês, segunda versão').toString()],
+    [resumes.spanish, pdf('espanhol').toString()],
+    [resumes.portuguese, pdf('português').toString()],
+  ]);
+});
+
+test('recusa um arquivo que não é PDF', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  await openResume(page);
+  await sendFile(page, 2, 'cv.pdf', Buffer.from('uma planilha, não um PDF'));
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(
+    page.getByText(`${saveFailed}o currículo em espanhol precisa ser um PDF.`),
+  ).toBeVisible();
+  expect(writes(github)).toEqual([]);
+});
+
+test('não abre um PR sem um PDF novo', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  await openResume(page);
+  // A file goes up and the picker closes without choosing it.
+  const picker = await openPicker(page, 0);
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'cv.pdf',
+    mimeType: 'application/pdf',
+    buffer: pdf('não escolhido'),
+  });
+  await expect(picker.getByText('cv.pdf')).toBeVisible();
+  await picker.getByRole('button', { name: 'Close' }).click();
+  await expect(picker).toBeHidden();
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(
+    page.getByText(
+      `${saveFailed}não há um PDF novo para salvar. Escolha o arquivo em um dos campos.`,
+    ),
+  ).toBeVisible();
+  expect(writes(github)).toEqual([]);
+});
+
+test('avisa quando o arquivo escolhido saiu do formulário', async ({
+  page,
+}) => {
+  const github = await fakeGitHub(page);
+  await openResume(page);
+  await sendFile(page, 0, 'cv.pdf', pdf('escolhido e apagado'));
+  // The file is deleted in the picker, and the field still names it.
+  const picker = await openPicker(page, 0);
+  await picker.getByText('cv.pdf').click();
+  await picker.getByRole('button', { name: 'Excluir selecionado' }).click();
+  await expect(picker.getByText('cv.pdf')).toBeHidden();
+  await picker.getByRole('button', { name: 'Close' }).click();
+  await expect(picker).toBeHidden();
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(
+    page.getByText(
+      `${saveFailed}o arquivo do currículo em inglês não está mais no formulário. Escolha o PDF de novo.`,
+    ),
+  ).toBeVisible();
+  expect(writes(github)).toEqual([]);
+});
+
+test('publica o currículo pelo fluxo de sempre', async ({ page }) => {
+  const github = await fakeGitHub(page);
+  await openResume(page);
+  await sendFile(page, 1, 'cv.pdf', pdf('português'));
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByText('Entrada salva')).toBeVisible();
+  const toggle = statusCard(page).locator('.pr-status__toggle');
+  await expect(toggle).toHaveText('PR #32 · checks rodando');
+
+  // Ready to publish, and locked until the checks pass.
+  await page.getByRole('button', { name: 'Status: Rascunho' }).click();
+  await page.getByRole('menuitem', { name: 'Pronto' }).click();
+  await expect(
+    page.getByRole('button', { name: 'Status: Pronto' }),
+  ).toBeVisible();
+  const publish = page.getByRole('button', { name: 'Publicar', exact: true });
+  await expect(publish).toHaveCSS('opacity', '0.45');
+  github.checks = 'green';
+  await refreshCard(page);
+  await expect(toggle).toHaveText('PR #32 · tudo verde');
+  await expect(publish).toHaveCSS('opacity', '1');
+
+  const saved = writes(github).length;
+  await publish.click();
+  await page.getByText('Publicar agora').click();
+  await expect(page.getByText('Entrada publicada')).toBeVisible();
+  // The pull request, which has the PDF alone, is squash-merged.
+  expect(writes(github).slice(saved)).toEqual([
+    `PUT ${repo}/pulls/32/merge`,
+    `DELETE ${repo}/git/refs/heads/cms/resume/resume`,
+  ]);
+  expect(github.writes[saved].body).toMatchObject({ merge_method: 'squash' });
+  await expect(page.getByRole('button', { name: 'Publicado' })).toBeVisible();
+  await expect(statusCard(page)).toBeHidden();
 });

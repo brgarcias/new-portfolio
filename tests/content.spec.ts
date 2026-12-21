@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import type AxeCore from 'axe-core';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import {
   findSpills,
   pageOverflow,
@@ -14,10 +16,11 @@ import {
 // the real content, on every pull request. So they ask nothing about what the
 // texts say, and pass on any content that is whole.
 
+// Each language, with the field of its résumé in the panel's item.
 const languages = [
-  { home: '/', play: '/play', lang: 'en' },
-  { home: '/pt', play: '/pt/play', lang: 'pt' },
-  { home: '/es', play: '/es/play', lang: 'es' },
+  { home: '/', play: '/play', lang: 'en', resume: 'english' },
+  { home: '/pt', play: '/pt/play', lang: 'pt', resume: 'portuguese' },
+  { home: '/es', play: '/es/play', lang: 'es', resume: 'spanish' },
 ];
 
 // What shows when a field is missing or a text was not formatted.
@@ -32,7 +35,7 @@ function watchErrors(page: Page) {
   return errors;
 }
 
-for (const { home, play, lang } of languages) {
+for (const { home, play, lang, resume } of languages) {
   test(`mostra em ${home} todo o conteúdo inteiro e sem erros`, async ({
     page,
     request,
@@ -76,6 +79,33 @@ for (const { home, play, lang } of languages) {
       expect(file.ok(), `${image}`).toBe(true);
     }
     expect(errors).toEqual([]);
+  });
+
+  test(`oferece em ${home} o currículo em PDF, no endereço que o painel troca`, async ({
+    page,
+    request,
+  }) => {
+    await page.goto(home);
+    // Every download of the page is the résumé of its language.
+    const addresses = await page
+      .locator('a[download]')
+      .evaluateAll((all) => [
+        ...new Set(all.map((link) => link.getAttribute('href'))),
+      ]);
+    expect(addresses).toHaveLength(1);
+    const address = addresses[0] ?? '';
+    const file = await request.get(address);
+    expect(file.ok(), address).toBe(true);
+    expect(file.headers()['content-type']).toContain('application/pdf');
+    expect((await file.body()).subarray(0, 5).toString('latin1')).toBe('%PDF-');
+    // The panel puts a new PDF at the address its item has for the language,
+    // which is this one, in the content and in the tests' copy of it.
+    for (const folder of ['content', 'tests/fixtures/content']) {
+      const item = JSON.parse(
+        readFileSync(path.join(folder, 'site/resume.json'), 'utf8'),
+      ) as Record<string, string>;
+      expect(item[resume], folder).toBe(address);
+    }
   });
 
   test(`não tem violações de acessibilidade em ${home}`, async ({ page }) => {
