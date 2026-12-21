@@ -20,6 +20,11 @@
 // (cms-remove/...) and without Decap's label: Decap takes every open cms/
 // pull request for an entry of the workflow. The card shows that pull request
 // too, and publishes or cancels it, as Decap has no place for it.
+//
+// Résumé: the "Currículo" item has a PDF per language, each at an address
+// that never changes. Decap would keep an upload under the name of the file
+// sent, so a save puts each PDF at the address of its language instead, and
+// the pull request has PDFs alone.
 (() => {
   // Decap starts by itself as soon as it loads, unless this flag is set.
   window.CMS_MANUAL_INIT = true;
