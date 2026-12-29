@@ -1233,8 +1233,18 @@
     const workflow = document.querySelector('header nav a[href="#/workflow"]');
     const menu = workflow?.closest('ul');
     if (!menu || menu.querySelector('.invoice-link')) return;
-    const item = h('a', { href: '/admin/invoice' }, 'Invoices');
-    item.className = workflow.className.replace('header-link-active', '');
+    // A copy of that link, icon included, with another drawing.
+    const item = workflow.cloneNode(true);
+    item.href = '/admin/invoice';
+    item.classList.remove('header-link-active');
+    item.removeAttribute('aria-current');
+    item
+      .querySelector('path')
+      ?.setAttribute(
+        'd',
+        'M6 3h8l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5c0-1.1.9-2 2-2Zm7 1.5V9h4.5L13 4.5ZM7 12v1.6h9V12H7Zm0 4v1.6h6V16H7Z',
+      );
+    item.lastChild.textContent = 'Invoices';
     menu.append(h('li', { class: 'invoice-link' }, item));
   }
 

@@ -1,198 +1,505 @@
-/* The invoice generator (/admin/invoice), in the colors of Decap's interface. */
-* {
-  box-sizing: border-box;
+/* The invoice generator (/admin/invoice): the controls on one side and the
+   sheet on the other, in the colors and the type of the site (globals.css). */
+@font-face {
+  font-family: 'Inter';
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/inter.woff2') format('woff2');
 }
 
-body {
-  margin: 0;
-  background-color: #eff0f4;
-  color: #313d3e;
-  font:
-    15px/1.45 system-ui,
-    -apple-system,
-    'Segoe UI',
-    Roboto,
-    sans-serif;
+@font-face {
+  font-family: 'Bricolage Grotesque';
+  font-weight: 200 800;
+  font-display: swap;
+  src: url('/fonts/bricolage-grotesque.woff2') format('woff2');
+}
+
+:root {
+  color-scheme: dark;
+  --stage: #0c0d10;
+  --surface: #1e1f25;
+  --control: #16171b;
+  --control-hover: #2b2c35;
+  --border: rgb(255 255 255 / 0.1);
+  --border-control: #6f7186;
+  --text: #f0f0f5;
+  --text-muted: #a9abbb;
+  --brand: #5c5edc;
+  --brand-hover: #6d6fe6;
+  --link: #a3a4fa;
+  --success: #7ccb80;
+  --error: #f0a69f;
+  --sheet-shadow: 0 24px 60px rgb(0 0 0 / 0.5);
+}
+
+:root.light {
+  color-scheme: light;
+  --stage: #dcdde8;
+  --surface: #fff;
+  --control: #f6f6fb;
+  --control-hover: #e4e5ee;
+  --border: rgb(23 24 45 / 0.12);
+  --border-control: #7f8195;
+  --text: #14151c;
+  --text-muted: #4a4c5e;
+  --brand-hover: #4c4ed3;
+  --link: #4c4ed3;
+  --success: #2e7d32;
+  --error: #b3261e;
+  --sheet-shadow: 0 20px 50px rgb(23 24 45 / 0.18);
+}
+
+*,
+::before,
+::after {
+  box-sizing: border-box;
 }
 
 [hidden] {
   display: none !important;
 }
 
-a {
-  color: #3a69c7;
-  font-weight: 600;
-}
-
-:focus-visible {
-  outline: 2px solid #3a69c7;
-  outline-offset: 2px;
-}
-
-.bar {
-  padding: 18px 28px;
-  background-color: #fff;
-  box-shadow: 0 1px 3px rgba(68, 74, 87, 0.25);
-}
-
-#gate {
-  max-width: 560px;
-  margin: 48px auto;
-  padding: 0 20px;
-}
-
-.tool {
-  display: grid;
-  grid-template-columns: 360px minmax(0, 760px);
-  gap: 28px;
-  justify-content: center;
-  align-items: start;
-  padding: 28px;
-}
-
-form {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  padding: 28px;
-  border-radius: 5px;
-  background-color: #fff;
-}
-
-h1 {
+body {
   margin: 0;
-  font-size: 20px;
+  background-color: var(--stage);
+  color: var(--text);
+  font:
+    16px/1.5 Inter,
+    system-ui,
+    sans-serif;
 }
 
-label {
-  display: block;
-  margin-bottom: 6px;
-  font-size: 13px;
-  font-weight: 600;
+h1,
+p,
+dl,
+dd {
+  margin: 0;
 }
 
+button,
 input,
-select {
-  width: 100%;
-  padding: 9px 11px;
-  border: 1px solid #798291;
-  border-radius: 5px;
-  background-color: #fff;
+textarea {
   color: inherit;
   font: inherit;
 }
 
-#hours {
-  font-size: 30px;
+button,
+summary {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+svg {
+  display: block;
+}
+
+.controls svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Before the login is known, and without it. */
+.gate {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  min-height: 100vh;
+  padding: 24px;
+  text-align: center;
+}
+
+.tool {
+  display: grid;
+  grid-template-columns: 400px minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+}
+
+/* The controls: the fields scroll when they do not fit, and the total and the
+   button stay in sight below them. */
+.controls {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background-color: var(--surface);
+}
+
+.controls__fields {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 24px;
+  min-height: 0;
+  padding: 24px 32px;
+  overflow-y: auto;
+}
+
+.controls__end {
+  padding: 20px 32px 24px;
+  border-top: 1px solid var(--border);
+}
+
+.back {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 4px;
+  min-height: 24px;
+  margin-left: -5px;
+  color: var(--text-muted);
+  font-size: 14px;
+  text-decoration: none;
+}
+
+.back:hover {
+  color: var(--text);
+}
+
+h1 {
+  font-family: 'Bricolage Grotesque', Inter, sans-serif;
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.field__label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 14px;
   font-weight: 600;
 }
 
-.period {
+/* A value between two buttons: the month and the hours. */
+.stepper {
   display: grid;
-  grid-template-columns: 1fr 100px;
-  gap: 10px;
+  grid-template-columns: 52px minmax(0, 1fr) 52px;
+  height: 52px;
+  overflow: hidden;
+  border: 1px solid var(--border-control);
+  border-radius: 10px;
+  background-color: var(--control);
+}
+
+.stepper button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.stepper button:hover:not(:disabled) {
+  background-color: var(--control-hover);
+}
+
+.stepper button:disabled {
+  opacity: 0.35;
+}
+
+.stepper button:focus-visible {
+  border-radius: 9px;
+  outline-offset: -3px;
+}
+
+.stepper__value {
+  align-self: center;
+  width: 100%;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.stepper--hours {
+  height: 72px;
+}
+
+.stepper--hours .stepper__value {
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: 'Bricolage Grotesque', Inter, sans-serif;
+  font-size: 40px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.stepper--hours .stepper__value:focus {
+  outline: none;
+}
+
+.stepper--hours:focus-within:has(input:focus) {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+.stepper--hours:has([aria-invalid='true']),
+.input[aria-invalid='true'] {
+  border-color: var(--error);
 }
 
 .hint,
-.error,
-.done {
-  margin: 6px 0 0;
-  font-size: 13px;
+.error {
+  margin-top: 8px;
+  font-size: 14px;
 }
 
 .hint {
-  color: #5d626f;
+  color: var(--text-muted);
 }
 
 .error {
-  color: #d60032;
-}
-
-.done {
-  min-height: 19px;
-  margin-top: -10px;
-  color: #005614;
-  overflow-wrap: anywhere;
+  color: var(--error);
 }
 
 .error:empty {
   display: none;
 }
 
-dl {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 6px 14px;
-  margin: 0;
-  padding-top: 18px;
-  border-top: 1px solid #dfdfe3;
-  font-size: 14px;
-}
-
-dt {
-  color: #5d626f;
-}
-
-dd {
-  margin: 0;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-
-#total {
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1.2;
-}
-
-button {
-  padding: 12px;
+.link {
+  min-height: 24px;
+  padding: 0;
   border: 0;
-  border-radius: 5px;
-  background-color: #3a69c7;
-  color: #fff;
-  font: inherit;
+  background: none;
+  color: var(--link);
   font-weight: 600;
-  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
-button:hover {
-  background-color: #2d56a8;
-}
-
-button:disabled {
-  background-color: #dfdfe3;
-  color: #5d626f;
-  cursor: default;
+details {
+  border-block: 1px solid var(--border);
 }
 
 summary {
-  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 52px;
+  font-size: 14px;
   font-weight: 600;
-  cursor: pointer;
+  list-style: none;
 }
 
-details > div {
-  margin-top: 14px;
+summary::-webkit-details-marker {
+  display: none;
+}
+
+details[open] summary svg {
+  transform: rotate(180deg);
+}
+
+details .field {
+  margin: 4px 0 16px;
+}
+
+details .hint {
+  margin: 0 0 16px;
+}
+
+.input {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border-control);
+  border-radius: 10px;
+  background-color: var(--control);
+  resize: none;
+}
+
+dl {
+  display: grid;
+  gap: 8px;
+  font-size: 14px;
+}
+
+dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+dt {
+  flex: none;
+  color: var(--text-muted);
+}
+
+dd {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.sum {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 16px;
+  color: var(--text-muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sum strong {
+  color: var(--text);
+  font-family: 'Bricolage Grotesque', Inter, sans-serif;
+  font-size: 28px;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+
+.primary {
+  display: block;
+  padding: 14px 24px;
+  border: 0;
+  border-radius: 10px;
+  background-color: var(--brand);
+  color: #fff;
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+}
+
+.primary:hover:not(:disabled) {
+  background-color: var(--brand-hover);
+}
+
+.primary:disabled {
+  background-color: var(--control-hover);
+  color: var(--text-muted);
+}
+
+.controls__end .primary {
+  width: 100%;
+  margin-top: 12px;
+}
+
+.done {
+  min-height: 21px;
+  margin-top: 8px;
+  color: var(--success);
+  font-size: 14px;
+  text-align: center;
+}
+
+/* The sheet hangs from the top of the stage, as large as it can be with its
+   last line, "NOTE:", in sight. What goes past the bottom is blank paper. */
+.stage {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 40px 40px 0;
+  overflow: hidden;
 }
 
 #preview {
-  display: block;
-  width: 100%;
+  flex: none;
+  width: min(100%, 800px, (100vh - 40px) * 1.17);
   height: auto;
   background-color: #fff;
   font-family: Arial, Helvetica, sans-serif;
-  box-shadow: 0 2px 12px rgba(68, 74, 87, 0.2);
+  box-shadow: var(--sheet-shadow);
 }
 
-@media (max-width: 860px) {
-  .tool {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 16px;
+.marker {
+  fill: var(--brand);
+  fill-opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .marker {
+    animation: mark 1.2s ease-out;
   }
 
-  form {
-    padding: 20px 16px;
+  details[open] summary svg {
+    transition: transform 0.2s;
+  }
+}
+
+@keyframes mark {
+  from,
+  30% {
+    fill-opacity: 0.28;
+  }
+}
+
+/* Narrow screens: the sheet comes after the controls, and the total and the
+   button stay at the bottom of the screen. */
+@media (max-width: 899px) {
+  .tool {
+    display: block;
+    height: auto;
+    padding-bottom: 104px;
+  }
+
+  .controls__fields {
+    max-width: 560px;
+    margin: 0 auto;
+    padding: 20px 20px 28px;
+    overflow: visible;
+  }
+
+  .controls__end {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    padding: 14px max(20px, (100vw - 520px) / 2)
+      calc(14px + env(safe-area-inset-bottom));
+    background-color: var(--surface);
+  }
+
+  .controls__end .primary {
+    width: auto;
+    margin: 0;
+  }
+
+  .sum {
+    display: block;
+  }
+
+  .sum span,
+  .sum strong {
+    display: block;
+  }
+
+  .sum strong {
+    font-size: 22px;
+  }
+
+  .done {
+    position: absolute;
+    inset: auto 0 100%;
+    min-height: 0;
+    margin: 0;
+    background-color: var(--surface);
+  }
+
+  .stage {
+    padding: 24px 20px;
+  }
+
+  #preview {
+    width: min(100%, 700px);
   }
 }
