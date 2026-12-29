@@ -53,24 +53,46 @@ test('não entrega os dados da invoice sem o login', async ({
 
 test('preenche o mês, as horas, o número e o total', async ({ page }) => {
   const asked = await openInvoice(page);
+  const month = page.locator('#month');
+  await expect(month).toHaveText('Dezembro de 2026');
   await expect(page.getByLabel('Horas trabalhadas')).toHaveValue('176');
   await expect(page.locator('#hint')).toHaveText(
-    'Sugestão: 22 dias × 8 h = 176 h (sem 25/12)',
+    '22 dias de semana × 8 h, sem 25/12.',
   );
   await expect(total(page)).toHaveText('US$ 1,848.00');
   await expect(page.locator('#date')).toHaveText('1-Jan-27');
-  await expect(page.locator('#number')).toHaveText('2026-012');
+  await expect(
+    page.getByRole('heading', { name: 'Invoice 2026-012' }),
+  ).toBeVisible();
   await expect(page.locator('#file')).toHaveText('ACME LTDA_DEC2026.pdf');
   expect(asked).toEqual(['Bearer token']);
 
   // The numbers restart in January, and September has four letters.
-  await page.getByLabel('Mês trabalhado').selectOption('0');
-  await page.getByLabel('Ano').fill('2027');
+  const next = page.getByRole('button', { name: 'Próximo mês' });
+  await next.click();
+  await expect(month).toHaveText('Janeiro de 2027');
   await expect(page.getByLabel('Horas trabalhadas')).toHaveValue('168');
   await expect(page.locator('#number')).toHaveText('2027-001');
-  await page.getByLabel('Mês trabalhado').selectOption('8');
+  await page.getByRole('button', { name: 'Mês anterior' }).click();
+  await expect(page.locator('#number')).toHaveText('2026-012');
+  for (let step = 0; step < 9; step += 1) await next.click();
   await expect(page.locator('#file')).toHaveText('ACME LTDA_SEPT2027.pdf');
   await expect(page.locator('#date')).toHaveText('1-Oct-27');
+});
+
+test('tira e soma um dia e volta para a sugestão', async ({ page }) => {
+  await openInvoice(page);
+  const hours = page.getByLabel('Horas trabalhadas');
+  const reset = page.getByRole('button', { name: 'Voltar para 176 h' });
+  await expect(reset).toBeHidden();
+  await page.getByRole('button', { name: 'Tirar um dia, 8 horas' }).click();
+  await expect(hours).toHaveValue('168');
+  await expect(total(page)).toHaveText('US$ 1,764.00');
+  await reset.click();
+  await expect(hours).toHaveValue('176');
+  await expect(reset).toBeHidden();
+  await page.getByRole('button', { name: 'Somar um dia, 8 horas' }).click();
+  await expect(hours).toHaveValue('184');
 });
 
 test('sugere o mês anterior até o dia 10', async ({ page }) => {
@@ -90,7 +112,7 @@ test('confere as horas digitadas e gera o PDF', async ({ page }) => {
   });
   await openInvoice(page);
   const hours = page.getByLabel('Horas trabalhadas');
-  const generate = page.getByRole('button', { name: 'Gerar PDF' });
+  const generate = page.getByRole('button', { name: 'Baixar PDF' });
   await hours.fill('abc');
   await expect(page.getByRole('alert')).toHaveText(
     'Digite as horas como 176 ou 176,5.',
@@ -100,6 +122,7 @@ test('confere as horas digitadas e gera o PDF', async ({ page }) => {
   await expect(page.getByRole('alert')).toHaveText(
     'Esse mês só tem 744 horas.',
   );
+  await expect(total(page)).toHaveText('—');
 
   await hours.fill('160,5');
   await expect(total(page)).toHaveText('US$ 1,685.25');
@@ -120,7 +143,7 @@ test('guarda no navegador só o que mudou nas configurações', async ({
   page,
 }) => {
   await openInvoice(page);
-  await page.getByText('Configurações').click();
+  await page.getByText('Valor por hora e descrição').click();
   await page.getByLabel('Valor por hora (US$)').fill('20');
   await expect(total(page)).toHaveText('US$ 3,520.00');
   await page.reload();
@@ -130,26 +153,30 @@ test('guarda no navegador só o que mudou nas configurações', async ({
   ).toBe('{"rate":"20"}');
 });
 
-test('não tem violações de acessibilidade nem rolagem horizontal', async ({
-  page,
-}) => {
-  await openInvoice(page);
-  await expect(total(page)).toBeVisible();
-  await page.evaluate(
-    readFileSync('node_modules/axe-core/axe.min.js', 'utf8') + ';0',
-  );
-  const found = await page.evaluate(async () => {
-    const { axe } = window as unknown as {
-      axe: { run: () => Promise<{ violations: { id: string }[] }> };
-    };
-    return (await axe.run()).violations.map(({ id }) => id);
-  });
-  expect(found).toEqual([]);
-  expect(
+for (const colorScheme of ['dark', 'light'] as const) {
+  test(`não tem violações de acessibilidade nem rolagem horizontal (${colorScheme})`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme });
+    await openInvoice(page);
+    await expect(page.locator('html')).toHaveClass(colorScheme);
+    await page.getByText('Valor por hora e descrição').click();
     await page.evaluate(
-      () =>
-        document.documentElement.scrollWidth -
-        document.documentElement.clientWidth,
-    ),
-  ).toBe(0);
-});
+      readFileSync('node_modules/axe-core/axe.min.js', 'utf8') + ';0',
+    );
+    const found = await page.evaluate(async () => {
+      const { axe } = window as unknown as {
+        axe: { run: () => Promise<{ violations: { id: string }[] }> };
+      };
+      return (await axe.run()).violations.map(({ id }) => id);
+    });
+    expect(found).toEqual([]);
+    expect(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth,
+      ),
+    ).toBe(0);
+  });
+}
