@@ -44,6 +44,7 @@ Ficam fora:
 - O Dependabot avisa das dependências vulneráveis e abre as atualizações de segurança. O CodeQL analisa o JavaScript, o TypeScript e os workflows em cada pull request e toda semana. O secret scanning, com proteção de push, impede que um segredo entre no histórico.
 - O site envia Content Security Policy e os demais cabeçalhos de segurança, definidos em `next.config.mjs`, e, fora do painel `/admin`, só carrega scripts, estilos, fontes e imagens do próprio domínio.
 - O painel `/admin` entra com o GitHub e só aceita quem pode escrever no repositório; cada edição vira um pull request com os mesmos checks.
+- O gerador de invoice, em `/admin/invoice`, recebe os dados da invoice do servidor, que confere no GitHub o login do painel e só responde à conta do mantenedor. Esses dados ficam numa variável de ambiente do Netlify, fora do repositório.
 - O site não tem banco de dados. O que o formulário de feedback recebe fica no Netlify Forms, protegido por um campo armadilha para robôs, e o tema e o progresso do jogo ficam só no navegador do visitante.
 
 ## Dependências
