@@ -15,5 +15,7 @@ export default defineConfig([
     'next-env.d.ts',
     // Decap CMS, vendored as published.
     'public/admin/cms/**',
+    // jsPDF, for the invoices, vendored as published.
+    'public/admin/vendor/**',
   ]),
 ]);

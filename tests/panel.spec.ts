@@ -1543,3 +1543,15 @@ test('publica o currículo pelo fluxo de sempre', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Publicado' })).toBeVisible();
   await expect(statusCard(page)).toBeHidden();
 });
+
+test('leva ao gerador de invoice pelo menu', async ({ page }) => {
+  await fakeGitHub(page);
+  await page.goto('/admin#/collections/site');
+  const link = page.getByRole('link', { name: 'Invoices' });
+  await expect(link).toHaveCount(1);
+  // The menu keeps a single link when Decap draws the page again.
+  await page.getByRole('link', { name: 'Fluxo de Trabalho' }).click();
+  await expect(link).toHaveCount(1);
+  await link.click();
+  await expect(page).toHaveURL(/\/admin\/invoice$/);
+});

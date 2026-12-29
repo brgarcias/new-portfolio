@@ -25,6 +25,8 @@
 // that never changes. Decap would keep an upload under the name of the file
 // sent, so a save puts each PDF at the address of its language instead, and
 // the pull request has PDFs alone.
+//
+// Invoices: the menu has a link to the invoice generator, /admin/invoice.
 (() => {
   // Decap starts by itself as soon as it loads, unless this flag is set.
   window.CMS_MANUAL_INIT = true;
@@ -1224,6 +1226,18 @@
     timer = setTimeout(refresh, delay);
   }
 
+  // The link to the invoice generator, at the end of Decap's menu. The menu
+  // exists only after the login, and is found by its link to the workflow,
+  // whose look the new one takes.
+  function addInvoiceLink() {
+    const workflow = document.querySelector('header nav a[href="#/workflow"]');
+    const menu = workflow?.closest('ul');
+    if (!menu || menu.querySelector('.invoice-link')) return;
+    const item = h('a', { href: '/admin/invoice' }, 'Invoices');
+    item.className = workflow.className.replace('header-link-active', '');
+    menu.append(h('li', { class: 'invoice-link' }, item));
+  }
+
   window.addEventListener('DOMContentLoaded', () => {
     const { CMS } = window;
     if (!CMS) return;
@@ -1241,6 +1255,10 @@
     CMS.init();
     document.head.append(lock);
     document.body.append(card, announcer);
+    new MutationObserver(addInvoiceLink).observe(document.body, {
+      childList: true,
+      subtree: true,
+    });
     window.addEventListener('hashchange', refresh);
     document.addEventListener('visibilitychange', refresh);
     // Before Decap's own handlers, which React attaches to its root.
